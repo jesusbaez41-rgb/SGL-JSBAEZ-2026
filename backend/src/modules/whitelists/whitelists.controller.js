@@ -96,6 +96,14 @@ async function sesion(req, res, next) {
   }
 }
 
+async function logout(req, res, next) {
+  try {
+    res.json({ data: await service.cerrarSesionAgente(req, req.body) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   list,
   configuracion,
@@ -109,4 +117,5 @@ module.exports = {
   desplegar,
   sincronizar,
   sesion,
+  logout,
 };

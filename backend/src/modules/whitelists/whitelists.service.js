@@ -784,6 +784,12 @@ async function sesionAgente(req, payload = {}) {
     await SesionActiva.create(datosSesion);
   }
 
+  // HU-COM-10: al iniciar una sesión nueva se revocan los enlaces KVM previos
+  // del equipo (el docente solo puede ver la sesión que autorizó).
+  if (equipo.mesh_agent_id && typeof mesh.revocarKvm === 'function') {
+    await mesh.revocarKvm({ nodeid: equipo.mesh_agent_id });
+  }
+
   const squid = await regenerarSquid();
 
   // RN-010: la aplicación del filtrado es una acción crítica. El actor es el
@@ -822,6 +828,54 @@ async function sesionAgente(req, payload = {}) {
   };
 }
 
+/**
+ * Cierre de sesión informado por la PC (HU-COM-10, CA-07/CA-08).
+ *
+ * Se autentica con la clave del agente y cierra las sesiones activas del
+ * equipo (no necesita el SID: al cerrar sesión la PC queda sin usuario).
+ */
+async function cerrarSesionAgente(req, payload = {}) {
+  const clave = req.headers ? req.headers['x-agent-key'] : null;
+  if (!compararSeguro(clave, env.navAgentKey)) {
+    throw httpError(401, 'Clave de agente inválida.', 'AGENTE_NO_AUTORIZADO');
+  }
+
+  const hostname = String(payload.hostname || '').trim();
+  if (!hostname) throw httpError(400, 'Falta el nombre del equipo.', 'EQUIPO_REQUERIDO');
+
+  const equipo = await Equipo.findOne({ where: { hostname: { [Op.iLike]: hostname } } });
+  if (!equipo) throw httpError(404, 'El equipo no está registrado en SGL.', 'EQUIPO_NO_REGISTRADO');
+
+  const activas = await SesionActiva.findAll({ where: { equipo_id: equipo.id, activa: true } });
+  const ahora = new Date();
+  for (const fila of activas) {
+    await fila.update({ activa: false, hora_fin: ahora });
+  }
+
+  // HU-COM-10: al cerrar la sesión se revocan los enlaces KVM del equipo para
+  // que el docente no pueda ver a otro estudiante que se loguee después.
+  if (equipo.mesh_agent_id && typeof mesh.revocarKvm === 'function') {
+    await mesh.revocarKvm({ nodeid: equipo.mesh_agent_id });
+  }
+
+  const squid = await regenerarSquid();
+
+  await recordAuditEvent(req, {
+    accion: 'EJECUTAR',
+    entidad: 'navegacion',
+    entidadId: equipo.id,
+    equipoId: equipo.id,
+    laboratorioId: equipo.laboratorio_id,
+    detalle: {
+      operacion: 'SESION_CIERRE',
+      equipo: equipo.hostname,
+      sesiones: activas.length,
+    },
+  });
+
+  return { hostname: equipo.hostname, cerradas: activas.length, squid_version: squid.version };
+}
+
 async function configuracion() {
   return {
     proxy: proxyConfig(),
@@ -840,6 +894,7 @@ module.exports = {
   eliminar,
   efectivas,
   sesionAgente,
+  cerrarSesionAgente,
   generar,
   listarGeneradas,
   get,

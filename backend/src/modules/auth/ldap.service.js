@@ -248,6 +248,9 @@ async function createUser({ uid, nombre, email, password }) {
           sn,
           mail: email,
           userAccountControl: '514',
+          // HU-COM-11: carpeta personal en Samba mapeada como H: al iniciar sesión.
+          homeDrive: 'H:',
+          homeDirectory: `\\\\${env.smbHomeServer}\\${uid}`,
         });
         dn = candidate;
         break;

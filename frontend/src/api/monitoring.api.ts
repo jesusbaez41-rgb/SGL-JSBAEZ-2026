@@ -18,6 +18,9 @@ export interface MonitoringSession {
   hostname: string
   ip_address: string | null
   laboratorio: string
+  equipo_id?: string
+  mesh_agent_id?: string | null
+  kvm_disponible?: boolean
 }
 
 export interface MonitoringOverview {
@@ -25,9 +28,28 @@ export interface MonitoringOverview {
   sesiones: MonitoringSession[]
 }
 
+export interface KvmAccess {
+  url: string
+  nodeid: string
+  hostname: string
+  estudiante: string
+  cifrado: boolean
+}
+
 export const monitoringApi = {
   async overview(): Promise<MonitoringOverview> {
     const { data } = await http.get('/monitoring/overview')
+    return data.data
+  },
+
+  async sessions(): Promise<MonitoringSession[]> {
+    const { data } = await http.get('/monitoring/sessions')
+    return data.data
+  },
+
+  /** Autoriza el KVM y devuelve la URL nativa de MeshCentral (HU-COM-10). */
+  async kvm(sesionId: string): Promise<KvmAccess> {
+    const { data } = await http.post(`/monitoring/sessions/${sesionId}/kvm`)
     return data.data
   },
 }

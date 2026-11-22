@@ -67,9 +67,17 @@ function validateSesion(body) {
   return errors;
 }
 
+/** Cierre de sesión reportado por la PC (HU-COM-10, CA-07/CA-08). */
+function validateLogout(body) {
+  const errors = [];
+  if (!String(body.hostname || '').trim()) errors.push('El nombre del equipo es obligatorio.');
+  return errors;
+}
+
 module.exports = {
   validateCrear,
   validateActualizar,
   validateGenerar,
   validateSesion,
+  validateLogout,
 };

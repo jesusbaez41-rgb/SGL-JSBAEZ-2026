@@ -1,14 +1,14 @@
 # Matriz de cumplimiento — SGL
 
-**Última revisión:** 2026-11-19  
-**Alcance:** Samba AD, carpetas privadas, stack SGL web, PostgreSQL, autenticación web (HU-COM-14), CRUD de usuarios (HU-COM-02), autenticación de PC cliente/GPO (HU-COM-01), laboratorios/equipos y MeshCentral (HU-COM-03), registro y monitoreo de PCs con agente (HU-COM-04), administración de grupos y membresías (HU-COM-05), catálogo de aplicaciones e instaladores (HU-COM-07), filtrado de navegación por listas blancas (HU-COM-09), specs.
+**Última revisión:** 2026-11-21  
+**Alcance:** Samba AD, carpetas privadas, stack SGL web, PostgreSQL, autenticación web (HU-COM-14), CRUD de usuarios (HU-COM-02), autenticación de PC cliente/GPO (HU-COM-01), laboratorios/equipos y MeshCentral (HU-COM-03), registro y monitoreo de PCs con agente (HU-COM-04), administración de grupos y membresías (HU-COM-05), catálogo de aplicaciones e instaladores (HU-COM-07), filtrado de navegación por listas blancas (HU-COM-09), monitoreo en tiempo real y KVM (HU-COM-10), almacenamiento académico en carpetas personales Samba (HU-COM-11), specs.
 
 ## Resultado global
 
 | Área | Resultado |
 |---|---|
 | Samba AD (DNS, Kerberos, SMB, dominio) | **Funciona** |
-| Carpetas privadas por usuario | **Funciona** (aislamiento verificado) |
+| Carpetas privadas por usuario | **Funciona** (aislamiento verificado, HU-COM-11) |
 | Stack Docker (frontend/backend/db) | **Funciona** |
 | Autenticación web contra Samba AD (LDAPS) | **Implementada** (HU-COM-14) |
 | Sesión JWT revocable + inactividad | **Implementada** (HU-COM-14) |
@@ -363,12 +363,12 @@ El detalle está en `specs/hu-06.md`.
 | RN-014 | Cubierta (BD + API) | FK `ON DELETE CASCADE` en membresías/asignaciones; `groups.service.remove` elimina el grupo en Samba AD y las relaciones, sin borrar usuarios | — |
 | RN-015 | Cubierta (API + UI) | `groups.service.addStudent` exige `rol = ESTUDIANTE`; `addTeacher` exige `rol = DOCENTE` y usa `asignacion_docente`; la UI filtra por rol | Trigger de BD como defensa en profundidad |
 | RN-016 | Cubierta (BD + API + UI + proxy) | `lista_blanca_url` por grupo; `whitelists.service.efectivas` devuelve la unión de los grupos activos; `construirSquidConfig` aplica deny-by-default con ACLs por IP de sesión y grupo; `POST /api/navigation/session` registra la sesión de la PC; firewall del agente bloquea salida directa, QUIC, DNS externo y VPN; pantalla **Listas blancas** (HU-COM-09) | Prueba de navegación con sesión real de estudiante en `sgl-win` |
-| RN-017 | Parcial | Docente limitado a sus grupos en `/users`, `/dashboard/summary`, `/monitoring/overview` y `/groups` (lista/detalle); asignación docente en `asignacion_docente` (HU-COM-05) | Validación antes de abrir KVM/MeshCentral |
+| RN-017 | Cubierta (API + UI) | Docente limitado a sus grupos en `/users`, `/dashboard/summary`, `/monitoring/overview`, `/monitoring/sessions` y `/groups`; `monitoring.service.abrirKvm` verifica docente-grupo-estudiante antes de devolver la URL KVM y audita el acceso (HU-COM-10) | — |
 | RN-018 | Cubierta (infra) | Samba AD, Docker, MeshCentral y agente Windows operativos; gestión central de inventario y estado | — |
 | RN-019 | Parcial (infra, desvío) | `enp0s3` es puente a **Wi-Fi**; `enp0s8` es la red interna `sgl` | Administración por Ethernet (no Wi-Fi); topología física de laboratorio |
-| RN-020 | Cubierta (API) | `POST /api/navigation/session` registra usuario, equipo, IP y grupos en `sesion_activa` al iniciar sesión en la PC; el panel docente ya consume esas sesiones (HU-COM-09) | Prueba de navegación con sesión real de estudiante en `sgl-win` |
+| RN-020 | Cubierta (API + PC) | `POST /api/navigation/session` registra usuario, equipo, IP y grupos en `sesion_activa`; `POST /api/navigation/logout` cierra la sesión al logoff (tarea por evento 4647); el panel **Monitoreo** muestra usuario y hora de inicio al docente autorizado (HU-COM-09, HU-COM-10) | — |
 
-**Resumen:** 17 cubiertas · 3 parciales · 0 pendientes.
+**Resumen:** 18 cubiertas · 2 parciales · 0 pendientes.
 
 ## Observaciones
 
@@ -377,7 +377,7 @@ El detalle está en `specs/hu-06.md`.
 3. **RN-015:** el bootstrap respeta la regla, pero la BD todavía no impide por sí sola asignar un docente a `membresia_grupo`. Falta trigger o servicio de asignación.
 4. **RN-010:** `auditoria.usuario_id` es `NOT NULL`; las acciones del sistema necesitan un usuario técnico. Los eventos de autenticación usan una tabla separada (`evento_autenticacion`) porque los intentos fallidos pueden no tener usuario.
 5. **RN-004/RN-013/RN-016:** la capa de unión de grupos ya existe para aplicaciones (HU-COM-06, `policies.service.efectivos`) y para navegación (HU-COM-09, `whitelists.service.efectivas` y `construirSquidConfig`).
-6. **RN-017/RN-020:** HU-COM-14 implementa la consulta y autorización docente; HU-COM-09 implementa el registro automático de la sesión de la PC (`POST /api/navigation/session`). La apertura de KVM queda para su HU específica.
+6. **RN-017/RN-020:** HU-COM-14 implementa la consulta y autorización docente; HU-COM-09 registra la sesión de la PC (`POST /api/navigation/session`) y HU-COM-10 agrega el monitoreo con KVM (`/api/monitoring/sessions`, `/sessions/:id/kvm`) y el cierre de sesión (`/api/navigation/logout`).
 7. **HU-COM-02 — contraseñas:** Samba AD mantiene la contraseña anterior válida durante `old password allowed period` (60 min por defecto). Se configuró `old password allowed period = 0` en `/etc/samba/smb.conf` para que el cambio sea inmediato; respaldo en `smb.conf.bak-hu02`.
 8. **HU-COM-02 — trigger de auditoría:** la migración `03-hu02-auth-fk.sql` permite solo la anonimización de `evento_autenticacion.usuario_id` (`ON DELETE SET NULL`) al eliminar una cuenta; `UPDATE`/`DELETE` generales siguen bloqueados.
 9. **HU-COM-01 — alcance:** la parte web (CA-01/02/08/10/11) ya está cubierta por HU-COM-14. El trabajo pendiente es la PC cliente Windows (CA-04/09), la carga de perfil/GPO por rol (CA-05) y el registro de sesión de PC (CA-06).
@@ -440,6 +440,44 @@ el privilegio *Iniciar sesión como trabajo por lotes*).
 - La sesión de la PC se registra como `sesion_activa` (reutilizada de HU-COM-01) para que el panel docente y el filtrado compartan la misma fuente.
 - La exención de administrador se implementa por SID, igual que en HU-COM-06, para no bloquear la operación del equipo.
 
+
+## HU-COM-10 — estado de criterios de aceptación
+
+| CA | Requisito | Estado | Evidencia |
+|---|---|---|---|
+| CA-01 | Restricción por grupo (RN-017) | ✓ verificado | `GET /api/monitoring/sessions` filtra por `asignacion_docente`; el docente solo ve sesiones de GRP-1A |
+| CA-02 | Cifrado KVM nativo (RNF-002, RNF-008) | ✓ | Enlace temporal `DeviceSharing` de MeshCentral por TLS (`https://192.168.100.58/mesh/sharing?c=…`) |
+| CA-03 | Registro de sesión activa (RN-020, RF-014) | ✓ | `sesion_activa` con usuario, equipo, `hora_inicio`, grupos e IP |
+| CA-04 | Validación docente-grupo-estudiante | ✓ verificado | `monitoring.service.abrirKvm` verifica membresía + asignación antes de devolver la URL; 403 `KVM_NO_AUTORIZADO` |
+| CA-05 | Conexión cifrada | ✓ | HTTPS a través de Nginx (`/mesh/` → MeshCentral); enlace de 60 min |
+| CA-06 | Registro de acceso | ✓ verificado | `auditoria`: `EJECUTAR` / `equipo` / `KVM_ACCESO` con hostname, estudiante y uid |
+| CA-07 | Evento de inicio/cierre | ✓ verificado | Tarea `SGL-Navegacion-Logout` (evento 4647) ejecuta `-Modo Logout`; `POST /api/navigation/logout` cierra la sesión |
+| CA-08 | Datos registrados | ✓ | usuario, PC y hora en `sesion_activa` (logon y logoff) |
+| CA-09 | Visible para el docente | ✓ | Pantalla **Monitoreo** con botón "Ver pantalla" por sesión |
+
+**Resumen HU-COM-10:** 9 CA implementados y verificados con la sesión real de
+`7533841` en `sgl-win`; `hu10.test.js` 7/7 y suite backend 180/180.
+
+**Decisiones de diseño:**
+- El backend autoriza antes de emitir el enlace: MeshCentral no conoce los
+  grupos de SGL, así que RN-017 se aplica en `abrirKvm`.
+- Se usa el KVM nativo de MeshCentral con **enlaces temporales por equipo**
+  (`DeviceSharing`, 60 min, revocado al cerrar sesión) en lugar de cuentas: no hay credenciales extra que
+  repartir y el enlace solo abre la PC autorizada.
+- El cierre de sesión se detecta con el evento 4647 de Windows para no depender
+  de que el estudiante cierre la sesión desde la web.
+
+
+
+## HU-COM-11 — estado de criterios de aceptación
+
+| CA | Requisito | Estado | Evidencia |
+|---|---|---|---|
+| CA-01 | Almacenamiento centralizado | ✓ verificado | Carpetas en `/srv/samba/users/<uid>` del servidor; la PC las monta por SMB (`H:` vía `homeDrive`/`homeDirectory` de AD) |
+| CA-02 | Aislamiento y privacidad | ✓ verificado | `0700`, dueño `CLOCKWORK\<uid>`, `valid users = %U`, `hide unreadable`; `smbclient` como `estudiante` no puede ver ni leer la carpeta de `docente` (`ACCESS_DENIED`) |
+
+**Resumen HU-COM-11:** 2 CA verificados en el servidor Samba; sin interfaz web
+(la gestión es por carpetas personales de red, como pidió el laboratorio).
 
 ## Qué significa "Cubierta (BD)"
 

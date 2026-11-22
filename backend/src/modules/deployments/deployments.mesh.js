@@ -396,6 +396,67 @@ async function aplicarApps({ nodeid, scriptFile, version }) {
   };
 }
 
+/**
+ * HU-COM-10: pide al bridge un enlace KVM temporal para un equipo.
+ * El enlace lo genera MeshCentral (DeviceSharing) y caduca solo.
+ */
+async function compartirKvm({ nodeid, nombre, duracion }) {
+  if (!isConfigured()) {
+    throw httpError(503, 'La integración con MeshCentral no está configurada.', 'MESH_NO_CONFIGURADO');
+  }
+
+  let response;
+  try {
+    response = await fetch(`${baseUrl()}/kvm`, {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({ nodeid, nombre, duracion }),
+      signal: AbortSignal.timeout(Number(env.meshApiTimeoutMs || 15000) * 3),
+    });
+  } catch (err) {
+    throw httpError(502, `No se pudo contactar al bridge MeshCentral: ${err.message}`, 'MESH_NO_CONTACTO');
+  }
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const mensaje = (payload && payload.error) || `MeshCentral respondió ${response.status}`;
+    throw httpError(502, mensaje, 'MESH_ERROR');
+  }
+
+  return {
+    ok: Boolean(payload && payload.ok),
+    id: payload ? payload.id : null,
+    url: payload ? payload.url : null,
+    minutos: payload ? payload.minutos : null,
+  };
+}
+
+/** HU-COM-10: revoca los enlaces KVM de un equipo (al cerrar/cambiar sesión). */
+async function revocarKvm({ nodeid }) {
+  if (!isConfigured() || !nodeid) return { ok: false, removidos: 0 };
+
+  try {
+    const response = await fetch(`${baseUrl()}/kvm/revoke`, {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({ nodeid }),
+      signal: AbortSignal.timeout(Number(env.meshApiTimeoutMs || 15000) * 2),
+    });
+    if (!response.ok) return { ok: false, removidos: 0 };
+    const payload = await response.json();
+    return { ok: Boolean(payload && payload.ok), removidos: payload ? payload.removidos : 0 };
+  } catch (err) {
+    logger.warn('No se pudieron revocar los enlaces KVM', { error: err.message });
+    return { ok: false, removidos: 0 };
+  }
+}
+
 module.exports = {
   isConfigured,
   subir,
@@ -407,4 +468,6 @@ module.exports = {
   aplicarPolitica,
   aplicarNavegacion,
   aplicarApps,
+  compartirKvm,
+  revocarKvm,
 };

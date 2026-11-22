@@ -59,6 +59,9 @@ const env = {
   // HU-COM-07: directorio base para rutas relativas de instaladores.
   appsInstallersDir: process.env.APPS_INSTALLERS_DIR || '/opt/sgl-instaladores',
 
+  // HU-COM-11: servidor SMB que expone las carpetas personales (homeDrive H:).
+  smbHomeServer: process.env.SMB_HOME_SERVER || 'DC',
+
   // HU-COM-09: filtrado de navegación (RN-016).
   // Proxy Squid del servidor SGL que aplican las PCs de los laboratorios.
   navProxyHost: process.env.NAV_PROXY_HOST || '192.168.100.58',

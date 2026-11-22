@@ -561,6 +561,58 @@ async function aplicarApps(nodeid, scriptFile, version) {
 }
 
 /**
+ * HU-COM-10: revoca todos los enlaces KVM de un equipo. Se usa al cerrar la
+ * sesión del estudiante y al iniciar una nueva, para que un docente no pueda
+ * ver una sesión distinta a la que autorizó.
+ */
+async function revocarEnlacesKvm({ nodeid }) {
+  const salida = await runMeshctrl(
+    ['DeviceSharing', '--id', nodeid, '--json', ...authArgs()],
+    30000,
+  );
+
+  // meshctrl imprime un array inspeccionado (publicid: '...'), no JSON puro.
+  const ids = [
+    ...String(salida || '').matchAll(/publicid['"]?\s*[:=]\s*['"]([^'"]+)['"]/g),
+  ].map((coincidencia) => coincidencia[1]);
+
+  for (const id of ids) {
+    await runMeshctrl(
+      ['DeviceSharing', '--id', nodeid, '--remove', id, ...authArgs()],
+      30000,
+    );
+  }
+
+  return { removidos: ids.length };
+}
+
+/**
+ * HU-COM-10: crea un enlace temporal de KVM para un equipo autorizado.
+ * El enlace es nativo de MeshCentral (TLS) y caduca solo.
+ */
+async function crearEnlaceKvm({ nodeid, nombre, duracion }) {
+  const minutos = Math.min(Math.max(Number(duracion) || 120, 5), 480);
+  const salida = await runMeshctrl(
+    [
+      'DeviceSharing',
+      '--id',
+      nodeid,
+      '--add',
+      String(nombre || 'sgl-docente').slice(0, 40),
+      '--duration',
+      String(minutos),
+      ...authArgs(),
+    ],
+    30000,
+  );
+
+  const id = (salida.match(/^ID:\s*(\S+)/m) || [])[1] || null;
+  const url = (salida.match(/^URL:\s*(\S+)/m) || [])[1] || null;
+  if (!url) throw new Error('MeshCentral no devolvió la URL del KVM');
+  return { id, url, minutos };
+}
+
+/**
  * Aplica una política AppLocker en el equipo (HU-COM-06).
  * Guarda el XML, habilita el servicio AppIDSvc y aplica la política local.
  */
@@ -881,6 +933,40 @@ const server = http.createServer(async (req, res) => {
         codigo,
         salida: String(salida || '').trim(),
       });
+    } catch (err) {
+      console.error('[mesh-bridge]', err.message);
+      sendJson(res, 502, { error: err.message });
+    }
+    return;
+  }
+
+  // HU-COM-10: enlace KVM temporal para un equipo autorizado.
+  if (url.pathname === '/kvm' && req.method === 'POST') {
+    try {
+      const body = await readBody(req);
+      const nodeid = String(body.nodeid || '').trim();
+      if (!nodeid) throw new Error('Falta el identificador del equipo (nodeid)');
+      const enlace = await crearEnlaceKvm({
+        nodeid,
+        nombre: body.nombre,
+        duracion: body.duracion,
+      });
+      sendJson(res, 200, { ok: true, ...enlace });
+    } catch (err) {
+      console.error('[mesh-bridge]', err.message);
+      sendJson(res, 502, { error: err.message });
+    }
+    return;
+  }
+
+  // HU-COM-10: revocar los enlaces KVM de un equipo.
+  if (url.pathname === '/kvm/revoke' && req.method === 'POST') {
+    try {
+      const body = await readBody(req);
+      const nodeid = String(body.nodeid || '').trim();
+      if (!nodeid) throw new Error('Falta el identificador del equipo (nodeid)');
+      const resultado = await revocarEnlacesKvm({ nodeid });
+      sendJson(res, 200, { ok: true, ...resultado });
     } catch (err) {
       console.error('[mesh-bridge]', err.message);
       sendJson(res, 502, { error: err.message });
