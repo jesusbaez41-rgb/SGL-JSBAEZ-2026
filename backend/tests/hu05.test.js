@@ -689,3 +689,15 @@ test('HU05-19 el docente solo ve y consulta sus grupos asignados (RN-017)', asyn
 
   await expectError(ctx.service.get(docenteReq, group2.id), 403, 'ACCESO_DENEGADO');
 });
+
+test('HU05-13 el código rechaza espacios, símbolos y longitudes fuera de rango', () => {
+  const valido = { codigo: 'GRP-1A' };
+  assert.equal(validateCreateGroup(valido).length, 0);
+  assert.equal(validateCreateGroup({ codigo: 'G_1.2-3' }).length, 0);
+
+  for (const codigo of ['', '  ', 'GRP 1A', 'GRP/1A', '<script>', 'GRP#1', '1A', 'A'.repeat(33)]) {
+    assert.ok(validateCreateGroup({ codigo }).length >= 1, `debería rechazar ${JSON.stringify(codigo)}`);
+  }
+  assert.ok(validateCreateGroup({ codigo: 'GRP-1A', descripcion: 'D'.repeat(256) }).length >= 1);
+  assert.equal(validateCreateGroup({ codigo: 'GRP-1A', descripcion: 'D'.repeat(255) }).length, 0);
+});

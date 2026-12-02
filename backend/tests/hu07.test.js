@@ -297,6 +297,8 @@ test('HU07-02 calcula y valida el SHA-256 real de un instalador (CA-01)', async 
   fs.writeFileSync(file, content);
   const expected = crypto.createHash('sha256').update(content).digest('hex');
 
+  const anterior = process.env.APPS_INSTALLERS_DIR;
+  process.env.APPS_INSTALLERS_DIR = dir;
   try {
     const result = await appsChecksum.verifyInstallerChecksum({
       ruta: file,
@@ -305,6 +307,7 @@ test('HU07-02 calcula y valida el SHA-256 real de un instalador (CA-01)', async 
     assert.equal(result.checksum, expected);
     assert.equal(result.tamano, content.length);
   } finally {
+    process.env.APPS_INSTALLERS_DIR = anterior;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -314,6 +317,8 @@ test('HU07-03 rechaza un checksum que no coincide con el archivo (CA-01)', async
   const file = path.join(dir, 'installer.bin');
   fs.writeFileSync(file, 'contenido real');
 
+  const anterior = process.env.APPS_INSTALLERS_DIR;
+  process.env.APPS_INSTALLERS_DIR = dir;
   try {
     await assert.rejects(
       appsChecksum.verifyInstallerChecksum({ ruta: file, checksum: CHECKSUM }),
@@ -326,6 +331,7 @@ test('HU07-03 rechaza un checksum que no coincide con el archivo (CA-01)', async
       },
     );
   } finally {
+    process.env.APPS_INSTALLERS_DIR = anterior;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -333,7 +339,7 @@ test('HU07-03 rechaza un checksum que no coincide con el archivo (CA-01)', async
 test('HU07-04 rechaza instalador inexistente, ruta remota y formato inválido', async () => {
   await expectError(
     appsChecksum.verifyInstallerChecksum({
-      ruta: path.join(os.tmpdir(), 'no-existe-sgl.exe'),
+      ruta: path.join(appsChecksum.installersDir(), 'no-existe-sgl.exe'),
       checksum: CHECKSUM,
     }),
     400,
@@ -885,4 +891,23 @@ test('HU07-28 reemplaza el instalador de una app y recalcula el hash', async (t)
   assert.equal(fs.existsSync(anterior), false, 'el instalador anterior se elimina');
   assert.equal(ctx.audit[0].accion, 'ACTUALIZAR');
   assert.equal(ctx.audit[0].detalle.operacion, 'REEMPLAZAR_INSTALADOR');
+});
+
+test('HU07-23 la ruta del instalador queda confinada al directorio permitido', () => {
+  const base = path.resolve(appsChecksum.installersDir());
+  assert.equal(appsChecksum.resolveInstallerPath('app.exe'), path.join(base, 'app.exe'));
+  assert.equal(appsChecksum.resolveInstallerPath('sub/app.msi'), path.join(base, 'sub', 'app.msi'));
+  assert.equal(appsChecksum.resolveInstallerPath('../../etc/passwd'), null);
+  assert.equal(appsChecksum.resolveInstallerPath('/etc/passwd'), null);
+  assert.equal(appsChecksum.resolveInstallerPath('file:///etc/shadow'), null);
+  assert.equal(appsChecksum.resolveInstallerPath('https://evil.example/app.exe'), null);
+});
+
+test('HU07-24 normaliza el checksum y rechaza algoritmos distintos', () => {
+  assert.equal(appsChecksum.normalizeChecksum('  sha256:ABCDEF  '), 'abcdef');
+  assert.equal(appsChecksum.isChecksumShape('A'.repeat(64)), true);
+  assert.equal(appsChecksum.isChecksumShape('a'.repeat(63)), false);
+  assert.equal(appsChecksum.isChecksumShape('md5:' + 'a'.repeat(32)), false);
+  assert.equal(appsChecksum.isChecksumShape(''), false);
+  assert.equal(appsChecksum.isChecksumShape(' ' + 'b'.repeat(64) + ' '), true);
 });

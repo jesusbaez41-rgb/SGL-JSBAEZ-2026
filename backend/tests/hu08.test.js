@@ -637,3 +637,28 @@ test('HU08-15 guarda la fase y la salida del comando remoto', async (t) => {
   assert.equal(fila.fase, 'FINALIZADO');
   assert.ok(fila.salida.includes('SGL_EXITCODE=0'));
 });
+
+test('HU08-16 valida payload nulo, tipo en minúsculas y UUID inválidos', () => {
+  // Payload nulo no debe romper el validador.
+  assert.equal(validateCreate(null).length, 2);
+  assert.equal(validateCreate(undefined).length, 2);
+  assert.equal(validateCreate({}).length, 2);
+
+  const base = {
+    app_id: '11111111-1111-4111-8111-111111111111',
+    laboratorio_id: '22222222-2222-4222-8222-222222222222',
+  };
+  assert.equal(validateCreate(base).length, 0);
+  assert.equal(validateCreate({ ...base, tipo: 'instalar' }).length, 0);
+  assert.equal(validateCreate({ ...base, tipo: '  desinstalar  ' }).length, 0);
+  assert.ok(validateCreate({ ...base, tipo: 'formatear' }).length >= 1);
+  assert.ok(validateCreate({ ...base, app_id: 'no-uuid' }).length >= 1);
+  assert.ok(validateCreate({ ...base, laboratorio_id: '' }).length >= 1);
+});
+
+test('HU08-17 el reintento valida el equipo cuando se indica', () => {
+  assert.equal(validateRetry({}).length, 0);
+  assert.equal(validateRetry(null).length, 0);
+  assert.equal(validateRetry({ equipo_id: '33333333-3333-4333-8333-333333333333' }).length, 0);
+  assert.ok(validateRetry({ equipo_id: 'abc' }).length >= 1);
+});

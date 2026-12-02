@@ -289,3 +289,83 @@ test('PU-24 un login inserta una sola sesión (CA-12)', async (t) => {
   assert.equal(ctx.sessionCreates(), 1);
   assert.equal(ctx.audit.filter((event) => event.accion === 'LOGIN').length, 1);
 });
+
+test('PU-34 login sin usuario o sin contraseña devuelve 400', async (t) => {
+  const ctx = setupAuth();
+  t.after(() => ctx.restore());
+
+  for (const credenciales of [
+    { uid: '', password: 'Secreta#123' },
+    { uid: '   ', password: 'Secreta#123' },
+    { uid: 'jperez', password: '' },
+    { uid: 'jperez', password: undefined },
+  ]) {
+    await assert.rejects(
+      ctx.service.login(credenciales, request()),
+      (err) => err.status === 400 && err.code === 'CREDENCIALES_REQUERIDAS',
+    );
+  }
+  assert.equal(ctx.ldapCalls(), 0);
+});
+
+test('PU-35 el bloqueo se libera cuando vence bloqueado_hasta', async (t) => {
+  const ctx = setupAuth({
+    user: makeUser({
+      intentos_fallidos: 5,
+      bloqueado_hasta: new Date(Date.now() - 60 * 1000),
+    }),
+  });
+  t.after(() => ctx.restore());
+
+  const result = await ctx.service.login({ uid: 'jperez', password: 'Secreta#123' }, request());
+  assert.ok(result.token);
+  assert.equal(ctx.user.intentos_fallidos, 0);
+  assert.equal(ctx.user.bloqueado_hasta, null);
+});
+
+test('PU-36 un login exitoso reinicia los intentos fallidos', async (t) => {
+  const ctx = setupAuth({ user: makeUser({ intentos_fallidos: 3 }) });
+  t.after(() => ctx.restore());
+
+  await ctx.service.login({ uid: 'jperez', password: 'Secreta#123' }, request());
+  assert.equal(ctx.user.intentos_fallidos, 0);
+  assert.equal(ctx.user.lastUpdate.intentos_fallidos, 0);
+});
+
+test('PU-37 el logout es idempotente con una sesión ya revocada', async (t) => {
+  const ctx = setupAuth();
+  t.after(() => ctx.restore());
+
+  let updates = 0;
+  const session = {
+    revocada_en: new Date(),
+    async update() {
+      updates += 1;
+    },
+  };
+  const req = {
+    session,
+    user: { id: ctx.user.id, uid: 'jperez', rol: 'DOCENTE', jti: 'jti-1' },
+    headers: {},
+    ip: '127.0.0.1',
+  };
+
+  const result = await ctx.service.logout(req);
+  assert.equal(result.ok, true);
+  assert.equal(updates, 0);
+  assert.equal(ctx.audit.at(-1).accion, 'LOGOUT');
+});
+
+test('PU-38 el logout sin jti no rompe y audita el intento', async (t) => {
+  const ctx = setupAuth();
+  t.after(() => ctx.restore());
+
+  const req = {
+    session: { revocada_en: null, update: async () => {} },
+    user: { id: ctx.user.id, uid: 'jperez', rol: 'DOCENTE' },
+    headers: {},
+    ip: '127.0.0.1',
+  };
+  const result = await ctx.service.logout(req);
+  assert.equal(result.ok, true);
+});

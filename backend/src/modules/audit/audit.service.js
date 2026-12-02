@@ -12,6 +12,26 @@ const logger = require('../../utils/logger');
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const CLAVES_SENSIBLES = /^(password|passwd|contrasena|contraseña|token|jwt|authorization|api_key|apikey|api-key|cookie|ticket|secret|secreto|clave)$/i;
+
+/**
+ * Elimina credenciales y secretos del detalle antes de persistirlo (RN-010).
+ */
+function limpiarDetalle(valor, profundidad = 0) {
+  if (profundidad > 5 || valor == null) return valor;
+  if (Array.isArray(valor)) return valor.map((item) => limpiarDetalle(item, profundidad + 1));
+  if (typeof valor === 'object') {
+    const salida = {};
+    for (const [clave, item] of Object.entries(valor)) {
+      salida[clave] = CLAVES_SENSIBLES.test(clave)
+        ? '[REDACTADO]'
+        : limpiarDetalle(item, profundidad + 1);
+    }
+    return salida;
+  }
+  return valor;
+}
+
 function uuidOrNull(value) {
   const text = String(value || '').trim();
   return UUID_PATTERN.test(text) ? text : null;
@@ -31,7 +51,7 @@ async function recordAuthEvent(req, { usuarioId = null, uid, rol = null, accion,
       resultado,
       ip_origen: clientIp(req),
       user_agent: userAgent(req),
-      detalle,
+      detalle: limpiarDetalle(detalle),
     });
   } catch (err) {
     logger.error('No se pudo registrar evento de autenticación', {
@@ -75,7 +95,7 @@ async function recordAuditEvent(req, {
       accion,
       entidad_afectada: entidad,
       entidad_id: entidadId,
-      detalle,
+      detalle: limpiarDetalle(detalle),
       ip_origen: clientIp(req),
       laboratorio_id: laboratorio,
       equipo_id: equipo,

@@ -249,6 +249,21 @@ async function create(req, payload) {
     throw translateLdapError(err);
   }
 
+  // CA-05: sin SID/DN no se puede registrar la cuenta en la plataforma.
+  if (!ldapUser || !ldapUser.dn || !ldapUser.sid) {
+    if (ldapUser && ldapUser.dn) {
+      try {
+        await ldap.deleteUser(ldapUser.dn);
+      } catch (cleanupError) {
+        logger.error('No se pudo revertir la cuenta incompleta en Samba AD', {
+          dn: ldapUser.dn,
+          error: cleanupError.message,
+        });
+      }
+    }
+    throw httpError(502, 'Samba AD no devolvió el SID o el DN de la cuenta.', 'LDAP_INCOMPLETO');
+  }
+
   let user;
   try {
     user = await Usuario.create({

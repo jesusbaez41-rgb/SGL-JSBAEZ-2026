@@ -210,3 +210,162 @@ test('PU-13 middleware RBAC responde 403 y no ejecuta el controlador (CA-08)', a
     mocker.restore();
   }
 });
+
+test('PU-19c sesión revocada devuelve 401 SESION_REVOCADA', async () => {
+  const session = makeSession({ revocada_en: new Date() });
+  const ctx = setupAuthMiddleware({ session });
+  try {
+    const result = await run(ctx, `Bearer ${tokenFor(ctx.user)}`);
+    assert.equal(result.res.statusCode, 401);
+    assert.equal(result.res.body.code, 'SESION_REVOCADA');
+    assert.equal(result.nextCalled, 0);
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-25 sesión expirada en BD devuelve 401 y audita el motivo', async () => {
+  const session = makeSession({ expira_en: new Date(Date.now() - 1000) });
+  const ctx = setupAuthMiddleware({ session });
+  try {
+    const result = await run(ctx, `Bearer ${tokenFor(ctx.user)}`);
+    assert.equal(result.res.statusCode, 401);
+    assert.equal(result.res.body.code, 'SESION_EXPIRADA');
+    assert.equal(session.lastUpdate.revocada_en instanceof Date, true);
+    assert.equal(session.lastUpdate.motivo_revocacion, 'EXPIRACION');
+    assert.equal(ctx.audit[0].detalle.motivo, 'EXPIRACION_ABSOLUTA');
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-26 usuario eliminado invalida la sesión', async () => {
+  const ctx = setupAuthMiddleware({ user: null });
+  try {
+    const result = await run(ctx, `Bearer ${tokenFor(makeUser())}`);
+    assert.equal(result.res.statusCode, 401);
+    assert.equal(result.res.body.code, 'SESION_INVALIDA');
+    assert.equal(ctx.session.lastUpdate.motivo_revocacion, 'USUARIO_ELIMINADO');
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-27 rol no habilitado para el panel (ESTUDIANTE) devuelve 403', async () => {
+  const ctx = setupAuthMiddleware({ user: makeUser({ rol: 'ESTUDIANTE' }) });
+  try {
+    const result = await run(ctx, `Bearer ${tokenFor(ctx.user)}`);
+    assert.equal(result.res.statusCode, 403);
+    assert.equal(result.res.body.code, 'ROL_NO_HABILITADO');
+    assert.equal(ctx.audit[0].accion, 'ROL_NO_HABILITADO');
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-28 token sin jti es rechazado', async () => {
+  const ctx = setupAuthMiddleware();
+  try {
+    const token = jwt.sign(
+      { sub: ctx.user.uid, uid: ctx.user.uid, rol: ctx.user.rol },
+      ENV.jwtSecret,
+      { expiresIn: '30m' },
+    );
+    const result = await run(ctx, `Bearer ${token}`);
+    assert.equal(result.res.statusCode, 401);
+    assert.equal(result.res.body.code, 'TOKEN_INVALIDO');
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-29 token con exp en el pasado se rechaza aunque la sesión exista', async () => {
+  const ctx = setupAuthMiddleware();
+  try {
+    const token = jwt.sign(
+      { sub: ctx.user.uid, uid: ctx.user.uid, rol: ctx.user.rol, jti: 'jti-1', exp: Math.floor(Date.now() / 1000) },
+      ENV.jwtSecret,
+    );
+    const result = await run(ctx, `Bearer ${token}`);
+    assert.equal(result.res.statusCode, 401);
+    assert.equal(result.nextCalled, 0);
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-30 la actividad se renueva cuando pasó más de un minuto', async () => {
+  const session = makeSession({ ultima_actividad: new Date(Date.now() - 2 * 60 * 1000) });
+  const ctx = setupAuthMiddleware({ session });
+  try {
+    const result = await run(ctx, `Bearer ${tokenFor(ctx.user)}`);
+    assert.equal(result.res.statusCode, 200);
+    assert.ok(session.lastUpdate.ultima_actividad instanceof Date);
+  } finally {
+    ctx.mocker.restore();
+  }
+});
+
+test('PU-31 RBAC sin usuario devuelve 401', async () => {
+  const mocker = createMocker(RBAC_MW);
+  mocker.mock('../modules/audit/audit.service', {
+    recordAuthEvent: async () => {},
+  });
+  const { requirePermission } = mocker.load();
+  try {
+    const res = makeRes();
+    let nextCalled = 0;
+    await requirePermission('audit:read')({}, res, () => {
+      nextCalled += 1;
+    });
+    assert.equal(res.statusCode, 401);
+    assert.equal(res.body.code, 'NO_AUTENTICADO');
+    assert.equal(nextCalled, 0);
+  } finally {
+    mocker.restore();
+  }
+});
+
+test('PU-32 RBAC permite cuando el permiso está presente', async () => {
+  const mocker = createMocker(RBAC_MW);
+  mocker.mock('../modules/audit/audit.service', { recordAuthEvent: async () => {} });
+  const { requirePermission } = mocker.load();
+  try {
+    const req = { user: { id: 'u1', uid: 'docente', rol: 'DOCENTE', permisos: ['monitoring:read'] } };
+    const res = makeRes();
+    let nextCalled = 0;
+    await requirePermission('monitoring:read')(req, res, () => {
+      nextCalled += 1;
+    });
+    assert.equal(nextCalled, 1);
+    assert.equal(res.statusCode, 200);
+  } finally {
+    mocker.restore();
+  }
+});
+
+test('PU-33 requireRole rechaza un rol no autorizado con 403', async () => {
+  const mocker = createMocker(RBAC_MW);
+  const audit = [];
+  mocker.mock('../modules/audit/audit.service', {
+    recordAuthEvent: async (req, event) => audit.push(event),
+  });
+  const { requireRole } = mocker.load();
+  try {
+    const req = {
+      user: { id: 'u1', uid: 'docente', rol: 'DOCENTE', permisos: [] },
+      method: 'GET',
+      originalUrl: '/api/admin',
+    };
+    const res = makeRes();
+    let nextCalled = 0;
+    await requireRole('ADMIN_TECNICO')(req, res, () => {
+      nextCalled += 1;
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(nextCalled, 0);
+    assert.deepEqual(audit[0].detalle.roles_requeridos, ['ADMIN_TECNICO']);
+  } finally {
+    mocker.restore();
+  }
+});

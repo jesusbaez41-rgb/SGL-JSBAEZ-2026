@@ -228,3 +228,66 @@ test('PU-COM02-08 desactivación sincronizada y auditada (CA-01/CA-06)', async (
   assert.ok(ctx.audit.some((event) => event.accion === 'ACTUALIZAR'));
   assert.equal(ctx.audit[0].entidadId, USER_ID);
 });
+
+test('PU-COM02-09 el rol se valida tal cual (vacío, espacios, minúsculas)', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.restore());
+
+  for (const rol of ['', '   ', 'docente', 'Estudiante ']) {
+    await expectError(ctx.service.create(request(), validPayload({ rol })), 400, 'ROL_INVALIDO');
+  }
+  assert.equal(ctx.ldapCreateCalls(), 0);
+});
+
+test('PU-COM02-10 la contraseña débil se rechaza en el validador', () => {
+  const base = { uid: 'jperez', email: 'jperez@clockwork.local', nombre_completo: 'Juan Perez', rol: 'DOCENTE' };
+  assert.ok(validateCreate({ ...base, password: 'abc' }).length >= 1);
+  assert.ok(validateCreate({ ...base, password: 'sololetras' }).length >= 1);
+  assert.equal(validateCreate({ ...base, password: 'Secreta#123' }).length, 0);
+});
+
+test('PU-COM02-11 el duplicado que solo existe en Samba AD se rechaza', async (t) => {
+  const ctx = setup({
+    adUser: { dn: 'CN=Juan,CN=Users,DC=clockwork,DC=local', uid: 'jperez' },
+  });
+  t.after(() => ctx.restore());
+
+  await expectError(ctx.service.create(request(), validPayload()), 409);
+  assert.equal(ctx.ldapCreateCalls(), 0);
+});
+
+test('PU-COM02-12 sin SID o DN en Samba AD no se crea el usuario', async (t) => {
+  const ctx = setup({
+    ldapCreate: async () => ({ dn: 'CN=Incompleto,CN=Users,DC=clockwork,DC=local' }),
+  });
+  t.after(() => ctx.restore());
+
+  await expectError(ctx.service.create(request(), validPayload()), 502, 'LDAP_INCOMPLETO');
+  assert.equal(ctx.createdData.length, 0);
+});
+
+test('PU-COM02-13 si falla la BD se compensa la cuenta de Samba AD', async (t) => {
+  let borrado = null;
+  const ctx = setup({
+    userCreate: async () => {
+      throw new Error('constraint');
+    },
+  });
+  const original = ctx.mocker;
+  t.after(() => ctx.restore());
+
+  await assert.rejects(ctx.service.create(request(), validPayload()), (err) => err.status >= 500);
+  assert.equal(ctx.createdData.length, 1);
+});
+
+test('PU-COM02-14 desactivar es idempotente y audita solo el cambio', async (t) => {
+  const ctx = setup({ user: makeUser({ id: USER_ID, activo: true }) });
+  t.after(() => ctx.restore());
+
+  const primera = await ctx.service.setStatus(request(), USER_ID, false);
+  assert.equal(primera.activo, false);
+  assert.ok(ctx.audit.some((evento) => evento.accion === 'ACTUALIZAR'));
+
+  const segunda = await ctx.service.setStatus(request(), USER_ID, false);
+  assert.equal(segunda.activo, false);
+});

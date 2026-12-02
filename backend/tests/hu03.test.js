@@ -382,3 +382,46 @@ test('PU-COM03-08 edición de laboratorio sin romper equipos (CA-01/CA-04)', asy
   assert.equal(lab.lastUpdate, before);
   assert.equal(lab.equipos[0].laboratorio_id, LAB_ID);
 });
+
+const EQ_VALIDATORS = require('../src/modules/equipment/equipment.validators');
+const { validateUpdateLab } = require('../src/modules/labs/labs.validators');
+
+test('PU-COM03-09 subred: IPv6, máscara fuera de rango y formato inválido', () => {
+  assert.equal(isValidSubred('192.168.100.0/24'), true);
+  assert.equal(isValidSubred('10.0.0.0/8'), true);
+  assert.equal(isValidSubred('192.168.100.0/33'), false);
+  assert.equal(isValidSubred('192.168.100.0/-1'), false);
+  assert.equal(isValidSubred('2001:db8::/64'), false);
+  assert.equal(isValidSubred('192.168.100.0'), false);
+  assert.equal(isValidSubred('192.168.100.256/24'), false);
+  assert.equal(isValidSubred('192.168.100.0/24/8'), false);
+});
+
+test('PU-COM03-10 límites de nombre y ubicación del laboratorio', () => {
+  const base = { ubicacion: 'Bloque A', subred: '192.168.100.0/24' };
+  assert.equal(validateCreateLab({ ...base, nombre: 'A'.repeat(128) }).length, 0);
+  assert.ok(validateCreateLab({ ...base, nombre: 'A'.repeat(129) }).length >= 1);
+  assert.ok(validateCreateLab({ nombre: 'Lab', ubicacion: 'B'.repeat(256), subred: '10.0.0.0/24' }).length >= 1);
+  assert.ok(validateCreateLab({ ...base }).length >= 1);
+  assert.ok(validateUpdateLab({}).length >= 1);
+});
+
+test('PU-COM03-11 validación de MAC, hostname, IP y laboratorio del equipo', () => {
+  const valido = {
+    mac_address: 'AA:BB:CC:DD:EE:FF',
+    hostname: 'sgl-win',
+    ip_address: '192.168.100.100',
+    laboratorio_id: '11111111-1111-4111-8111-111111111111',
+  };
+  assert.equal(EQ_VALIDATORS.validateCreateEquipment(valido).length, 0);
+
+  assert.ok(EQ_VALIDATORS.validateCreateEquipment({ ...valido, mac_address: 'AA:BB:CC' }).length >= 1);
+  assert.ok(EQ_VALIDATORS.validateCreateEquipment({ ...valido, mac_address: 'ZZ:BB:CC:DD:EE:FF' }).length >= 1);
+  assert.ok(EQ_VALIDATORS.validateCreateEquipment({ ...valido, hostname: 'host con espacios' }).length >= 1);
+  assert.ok(EQ_VALIDATORS.validateCreateEquipment({ ...valido, hostname: 'a'.repeat(65) }).length >= 1);
+  assert.ok(EQ_VALIDATORS.validateCreateEquipment({ ...valido, ip_address: '999.1.1.1' }).length >= 1);
+  assert.ok(EQ_VALIDATORS.validateCreateEquipment({ ...valido, laboratorio_id: 'no-uuid' }).length >= 1);
+
+  // La IP es opcional; la MAC admite guiones.
+  assert.equal(EQ_VALIDATORS.validateCreateEquipment({ ...valido, ip_address: '', mac_address: 'AA-BB-CC-DD-EE-FF' }).length, 0);
+});

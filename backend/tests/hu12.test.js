@@ -279,3 +279,28 @@ test('HU12-11 el Admin Técnico puede consultar la auditoría (CA-01)', () => {
   assert.equal(PERMISSIONS.hasPermission('ADMIN_ACADEMICO', 'audit:read'), true);
   assert.equal(PERMISSIONS.hasPermission('DOCENTE', 'audit:read'), false);
 });
+
+test('HU12-13 normaliza límites y offsets fuera de rango', () => {
+  assert.equal(VALIDATORS.parseList({ offset: 'abc' }).offset, 0);
+  assert.equal(VALIDATORS.parseList({ offset: '-5' }).offset, 0);
+  assert.equal(VALIDATORS.parseList({ limit: '0' }).limit, 50);
+  assert.equal(VALIDATORS.parseList({ limit: '999' }).limit, 200);
+  assert.equal(VALIDATORS.parseList({ excluir_sincronizacion: 'false' }).excluirSincronizacion, false);
+  assert.equal(VALIDATORS.parseList({ accion: 'crear' }).accion, 'CREAR');
+});
+
+test('HU12-14 la búsqueda libre cubre acción, entidad, detalle y usuario', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.mocker.restore());
+
+  await ctx.service.listAuditLogs({ q: 'sgl-win' });
+  const filtros = ctx.calls.find[0].where[Op.and];
+  const or = filtros.find((filtro) => filtro[Op.or]);
+  assert.ok(or);
+  assert.equal(or[Op.or].length, 5);
+  const ramas = or[Op.or];
+  assert.ok(ramas.some((rama) => rama.entidad_afectada));
+  assert.ok(ramas.some((rama) => rama.accion));
+  assert.ok(ramas.some((rama) => rama.tipo === 'where'));
+  assert.ok(ramas.some((rama) => rama['$usuario.uid$']));
+});

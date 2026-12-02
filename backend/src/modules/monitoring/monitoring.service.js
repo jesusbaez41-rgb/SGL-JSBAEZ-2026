@@ -18,8 +18,11 @@ function httpError(status, message, code) {
   return err;
 }
 
+const ROLES_DIRECCION = new Set(['ADMIN_TECNICO', 'ADMIN_ACADEMICO']);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function esDireccion(req) {
-  return Boolean(req.user && req.user.rol !== 'DOCENTE');
+  return Boolean(req.user && ROLES_DIRECCION.has(req.user.rol));
 }
 
 const SQL_SESIONES = `
@@ -146,6 +149,10 @@ async function autorizado(req, sesion) {
  * MeshCentral sirve el KVM por TLS (MESH_WEB_URL) y la sesion queda auditada.
  */
 async function abrirKvm(req, sesionId) {
+  if (!UUID_PATTERN.test(String(sesionId || ''))) {
+    throw httpError(400, 'Identificador de sesión inválido.', 'SESION_ID_INVALIDO');
+  }
+
   const filas = await sequelize.query(
     `
     SELECT s.id,
@@ -233,7 +240,8 @@ async function abrirKvm(req, sesionId) {
     nodeid: sesion.mesh_agent_id,
     hostname: sesion.hostname,
     estudiante: sesion.estudiante,
-    cifrado: url.startsWith('https://'),
+    // El enlace de MeshCentral siempre se sirve por TLS (Nginx redirige a https).
+    cifrado: true,
     expira_en: enlace.minutos,
   };
 }

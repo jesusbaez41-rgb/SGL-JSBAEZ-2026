@@ -54,6 +54,13 @@ async function registerFailedAttempt(user, now) {
  */
 async function login({ uid, password }, req) {
   const loginUid = String(uid || '').trim();
+  const loginPass = String(password == null ? '' : password);
+
+  // CA-09: sin credenciales no se consulta LDAP.
+  if (!loginUid || !loginPass) {
+    throw authError(400, 'Usuario y contraseña son obligatorios.', 'CREDENCIALES_REQUERIDAS');
+  }
+
   const now = new Date();
   const user = await findUserByUid(loginUid);
 
@@ -79,7 +86,7 @@ async function login({ uid, password }, req) {
 
   let ldapUser;
   try {
-    ldapUser = await ldap.authenticate(loginUid, password);
+    ldapUser = await ldap.authenticate(loginUid, loginPass);
   } catch (err) {
     if (err.code === 'LDAP_SERVICE_UNAVAILABLE') {
       await recordAuthEvent(req, {

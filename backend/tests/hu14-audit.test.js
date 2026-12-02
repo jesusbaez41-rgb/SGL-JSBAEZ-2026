@@ -113,3 +113,55 @@ test('PU-18b registra auditoría de negocio con actor, IP y detalle (RN-010)', a
   assert.equal(event.ip_origen, '192.168.100.50');
   assert.equal(event.inmutable, true);
 });
+
+test('PU-18c el detalle de auditoría se guarda sin credenciales ni secretos', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.mocker.restore());
+
+  await ctx.service.recordAuthEvent({}, {
+    usuarioId: 'user-1',
+    uid: 'jperez',
+    rol: 'DOCENTE',
+    accion: 'LOGIN',
+    resultado: 'EXITO',
+    detalle: {
+      jti: 'jti-1',
+      password: 'Secreta123',
+      token: 'jwt.secreto',
+      authorization: 'Bearer abc',
+      cookie: 'session=1',
+      anidado: { api_key: 'mesh-key', ticket: 'kerberos', valor: 'ok' },
+    },
+  });
+
+  const guardado = ctx.authEvents[0].detalle;
+  assert.equal(guardado.password, '[REDACTADO]');
+  assert.equal(guardado.token, '[REDACTADO]');
+  assert.equal(guardado.authorization, '[REDACTADO]');
+  assert.equal(guardado.cookie, '[REDACTADO]');
+  assert.equal(guardado.anidado.api_key, '[REDACTADO]');
+  assert.equal(guardado.anidado.ticket, '[REDACTADO]');
+  assert.equal(guardado.anidado.valor, 'ok');
+  assert.equal(guardado.jti, 'jti-1');
+});
+
+test('PU-18d el detalle de negocio tampoco filtra secretos (RN-010)', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.mocker.restore());
+
+  await ctx.service.recordAuditEvent(
+    { user: { id: '11111111-1111-4111-8111-111111111111' }, headers: {} },
+    {
+      accion: 'CREAR',
+      entidad: 'usuario',
+      entidadId: '22222222-2222-4222-8222-222222222222',
+      detalle: { uid: 'nuevo', password: 'x', api_key: 'mesh', authorization: 'Bearer y' },
+    },
+  );
+
+  const detalle = ctx.businessEvents[0].detalle;
+  assert.equal(detalle.password, '[REDACTADO]');
+  assert.equal(detalle.api_key, '[REDACTADO]');
+  assert.equal(detalle.authorization, '[REDACTADO]');
+  assert.equal(detalle.uid, 'nuevo');
+});

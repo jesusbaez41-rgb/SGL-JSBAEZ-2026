@@ -32,8 +32,13 @@ function resolveInstallerPath(ruta) {
   if (REMOTE_URL_PATTERN.test(raw)) return null;
 
   const clean = raw.replace(/^file:\/\//i, '');
-  if (path.isAbsolute(clean)) return path.normalize(clean);
-  return path.resolve(installersDir(), clean);
+  const base = path.resolve(installersDir());
+  const resuelta = path.isAbsolute(clean) ? path.normalize(clean) : path.resolve(base, clean);
+
+  // HU-COM-07: solo se permiten archivos dentro del directorio de instaladores
+  // (evita path traversal con ../ o rutas absolutas arbitrarias).
+  if (resuelta !== base && !resuelta.startsWith(`${base}${path.sep}`)) return null;
+  return resuelta;
 }
 
 function sha256File(filePath) {

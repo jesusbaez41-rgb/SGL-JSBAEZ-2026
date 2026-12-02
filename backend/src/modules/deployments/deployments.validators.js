@@ -6,10 +6,11 @@ const TIPOS = Object.freeze(['INSTALAR', 'DESINSTALAR']);
  * El vínculo app-laboratorio se verifica en el servicio (RN-002).
  */
 function validateCreate(body) {
+  const datos = body && typeof body === 'object' ? body : {};
   const errors = [];
-  const appId = String(body.app_id || '').trim();
-  const labId = String(body.laboratorio_id || '').trim();
-  const tipo = String(body.tipo || 'INSTALAR').trim().toUpperCase();
+  const appId = String(datos.app_id || '').trim();
+  const labId = String(datos.laboratorio_id || '').trim();
+  const tipo = String(datos.tipo || 'INSTALAR').trim().toUpperCase();
 
   if (!appId) errors.push('La aplicación es obligatoria.');
   else if (!UUID_PATTERN.test(appId)) errors.push('La aplicación no es válida.');
