@@ -25,7 +25,7 @@
 | Catálogo de aplicaciones e instaladores (HU-COM-07) | **Implementado** (SHA-256, metadatos y vínculos por laboratorio) |
 | Despliegue remoto de aplicaciones (HU-COM-08) | **Implementado** (despliegue masivo vía MeshCentral, estado por equipo y reintentos) |
 | Permisos por grupo y políticas de ejecución (HU-COM-06) | **Implementado** (matriz app × grupo, AppLocker y despliegue a las PCs) |
-| Filtrado de navegación por listas blancas (HU-COM-09) | **Implementado** (listas por grupo, unión, proxy Squid, firewall local y despliegue) |
+| Filtrado de navegación por listas blancas (HU-COM-09) | **Implementado y verificado en PC** (listas por grupo, unión, proxy Squid, firewall local, dominios de soporte y despliegue) |
 | MeshCentral + `/mesh` | **Funciona** (agente `sgl-win` conectado y sincronizado) |
 | Esquema PostgreSQL | 23 tablas + triggers de inmutabilidad |
 | Specs RN-001…RN-020 | **Presentes** |
@@ -362,7 +362,7 @@ El detalle está en `specs/hu-06.md`.
 | RN-013 | Cubierta (API) | `GET /api/policies/users/:id/effective` devuelve la unión de apps de todos los grupos activos del estudiante, agrupada por laboratorio (HU-COM-06) | — |
 | RN-014 | Cubierta (BD + API) | FK `ON DELETE CASCADE` en membresías/asignaciones; `groups.service.remove` elimina el grupo en Samba AD y las relaciones, sin borrar usuarios | — |
 | RN-015 | Cubierta (API + UI) | `groups.service.addStudent` exige `rol = ESTUDIANTE`; `addTeacher` exige `rol = DOCENTE` y usa `asignacion_docente`; la UI filtra por rol | Trigger de BD como defensa en profundidad |
-| RN-016 | Cubierta (BD + API + UI + proxy) | `lista_blanca_url` por grupo; `whitelists.service.efectivas` devuelve la unión de los grupos activos; `construirSquidConfig` aplica deny-by-default con ACLs por IP de sesión y grupo; `POST /api/navigation/session` registra la sesión de la PC; firewall del agente bloquea salida directa, QUIC, DNS externo y VPN; pantalla **Listas blancas** (HU-COM-09) | Prueba de navegación con sesión real de estudiante en `sgl-win` |
+| RN-016 | Cubierta y verificada en navegación real | `lista_blanca_url` por grupo; `whitelists.service.efectivas` devuelve la unión de los grupos activos; `expandirDominios`/`SOPORTE_POR_SITIO` agregan los CDN de cada sitio; `construirSquidConfig` aplica deny-by-default con ACLs por IP de sesión y grupo; `POST /api/navigation/session` registra la sesión de la PC; firewall del agente bloquea salida directa, QUIC, DNS externo y VPN; pantalla **Listas blancas** (HU-COM-09). Verificado el 2026-12-02 con `7533841` en `sgl-win`: `youtube.com`/`facebook.com` 200, `example.com` 403 | Los dominios de soporte son una lista curada: un sitio nuevo con CDN desconocida requiere agregar su entrada |
 | RN-017 | Cubierta (API + UI) | Docente limitado a sus grupos en `/users`, `/dashboard/summary`, `/monitoring/overview`, `/monitoring/sessions` y `/groups`; `monitoring.service.abrirKvm` verifica docente-grupo-estudiante antes de devolver la URL KVM y audita el acceso (HU-COM-10) | — |
 | RN-018 | Cubierta (infra) | Samba AD, Docker, MeshCentral y agente Windows operativos; gestión central de inventario y estado | — |
 | RN-019 | Parcial (infra, desvío) | `enp0s3` es puente a **Wi-Fi**; `enp0s8` es la red interna `sgl` | Administración por Ethernet (no Wi-Fi); topología física de laboratorio |
@@ -393,7 +393,7 @@ El detalle está en `specs/hu-06.md`.
 17. **HU-COM-12 — rol de aplicación:** el backend dejó de usar `sgl_user` (superusuario) y conecta como `sgl_app`, con `SELECT/INSERT/UPDATE/DELETE` en el esquema pero solo `SELECT/INSERT` en `auditoria` y `evento_autenticacion`. `DB_APP_PASSWORD` vive en `.env` (600) y `scripts/bootstrap-hu12.sh` aplica la migración 10 y el password. `sgl_user` queda para migraciones/mantenimiento.
 18. **HU-COM-12 — sincronizaciones:** el job de MeshCentral marca sus eventos con `detalle.origen='SISTEMA'` y no audita corridas sin cambios. La UI oculta las sincronizaciones de inventario por defecto (`excluir_sincronizacion=1`), pero se pueden mostrar desmarcando el filtro.
 19. **HU-COM-12 — instalación limpia:** se corrigió `db/init/01-init.sql` (el `CHECK` de `laboratorio.subred` y el `$$` de la función de truncate, heredados de HU-06) y se validó el init completo en una base temporal `sgl_init_test`, con `sgl_app=ar` sobre `auditoria` y los triggers de UPDATE/DELETE/TRUNCATE. Las columnas de contexto `laboratorio_id`/`equipo_id` no tienen FK para no bloquear el borrado de un laboratorio/equipo con historial.
-20. **HU-COM-09 — filtrado de navegación:** Squid corre en el contenedor `sgl-squid` (imagen `ubuntu/squid`, red del host) y escucha en `192.168.100.58:3128`, con `http_access deny all` al final. `google.com` está siempre habilitado para los grupos (`DOMINIOS_BASE`). Verificado desde `sgl-win`: `google.com` y `wikipedia.org` → `301`, `example.com` → `403`, IP literal → `403`. El backend publica `/opt/sgl-instaladores/sgl-squid.conf`; `sgl-squid-sync.timer` (cada 10 s) valida el candidato dentro del contenedor con `squid -k parse` y solo entonces escribe la configuración viva (mismo inodo del bind mount) y recarga, por lo que un cambio inválido conserva la configuración anterior. El despliegue en `sgl-win` terminó `COMPLETADO` (`SGL_EXITCODE=0`) y la PC tiene 14 reglas `SGL-Nav-*`: Windows Firewall rechaza un SID suelto en `-LocalUser`, así que el script usa SDDL `D:(A;;CC;;;<SID>)` sobre el SID de cada estudiante activo y deja fuera al SID de administradores; el log registra `aplicado a 2 de 2 usuario(s)`. `NAV_AGENT_KEY` se guarda en `.env` (600) y viaja en el script publicado: debe rotarse si se filtra. La identificación es por IP informada por el agente, acotada a grupos registrados.
+20. **HU-COM-09 — filtrado de navegación:** Squid corre en el contenedor `sgl-squid` (imagen `ubuntu/squid`, red del host) y escucha en `192.168.100.58:3128`, con `http_access deny all` al final. `google.com` está siempre habilitado para los grupos (`DOMINIOS_BASE`) y `expandirDominios`/`SOPORTE_POR_SITIO` agregan los CDN de cada sitio habilitado (con HTTPS Squid solo ve el host del `CONNECT`, así que sin ellos el navegador recibe el HTML sin CSS). Verificado el 2026-12-02 con la sesión real de `7533841` en `sgl-win`: `www.youtube.com` y `www.facebook.com` → `200`, `static.xx.fbcdn.net` → `302`, `cdn.discordapp.com` → `200`, `example.com` → `403 TCP_DENIED`, IP literal → `403`. La ACL sale de 6 dominios cargados a mano y llega a 22 hosts. El agente consulta la API **a través del proxy** (`-Proxy $proxyUrl`, `NAV_API_BASE=http://dc.clockwork.local:8080/api`, 3 reintentos) porque el firewall del alumno bloquea la salida directa a 8080; con eso el log de la PC registra `sesion registrada: grupos=GRP-1A dominios=22`. El backend publica `/opt/sgl-instaladores/sgl-squid.conf`; `sgl-squid-sync.timer` (cada 10 s) valida el candidato dentro del contenedor con `squid -k parse` y solo entonces escribe la configuración viva (mismo inodo del bind mount) y recarga, por lo que un cambio inválido conserva la configuración anterior. El despliegue en `sgl-win` terminó `COMPLETADO` (`SGL_EXITCODE=0`) y la PC tiene 14 reglas `SGL-Nav-*`: Windows Firewall rechaza un SID suelto en `-LocalUser`, así que el script usa SDDL `D:(A;;CC;;;<SID>)` sobre el SID de cada estudiante activo y deja fuera al SID de administradores; el log registra `aplicado a 2 de 2 usuario(s)`. `NAV_AGENT_KEY` se guarda en `.env` (600) y viaja en el script publicado: debe rotarse si se filtra. La identificación es por IP informada por el agente, acotada a grupos registrados.
 
 ## HU-COM-12 — estado de criterios de aceptación
 
@@ -419,25 +419,26 @@ El detalle está en `specs/hu-06.md`.
 | CA | Requisito | Estado | Evidencia |
 |---|---|---|---|
 | CA-01 | Despliegue local vía MeshCentral | ✓ verificado en PC | Despliegue sobre `sgl-win` → `COMPLETADO`, `SGL_VERSION=43609d34cf1b2fd7`, `SGL_EXITCODE=0` |
-| CA-02 | Bloqueo inmediato fuera de lista | ✓ proxy real · ⏳ navegación del estudiante | `wikipedia.org`/`python.org` → `301`, `example.com` → `403`; `http_access deny all` final |
+| CA-02 | Bloqueo inmediato fuera de lista | ✓ verificado en navegación real | `www.youtube.com`/`www.facebook.com` → `200`, `example.com` → `403 TCP_DENIED`; `http_access deny all` final |
 | CA-03 | Resistencia a IP directa / proxy / VPN | ✓ proxy real · ✓ reglas en PC | IP literal → `403 TCP_DENIED`; `deny sgl_numeric_host`; firewall por SID de estudiante (14 reglas `SGL-Nav-*`) |
-| CA-04 | Configuración según grupo en sesión | ✓ | `POST /api/navigation/session` actualiza `sesion_activa.ip_origen/grupos` y regenera Squid |
-| CA-05 | Bloqueo inmediato de dominios no permitidos | ✓ proxy real · ⏳ navegación del estudiante | Squid responde `ERR_ACCESS_DENIED`; firewall impide la salida directa |
+| CA-04 | Configuración según grupo en sesión | ✓ verificado en PC | `POST /api/navigation/session` desde el agente con `-Proxy` registra `sesion_activa.ip_origen/grupos`, regenera Squid y deja la ACL `src 192.168.100.100` |
+| CA-05 | Bloqueo inmediato de dominios no permitidos | ✓ verificado en navegación real | Squid responde `403 TCP_DENIED` (medido con `curl`); el firewall impide la salida directa |
 | CA-06 | Resistencia a evasión desde la PC | ✓ verificado en PC | Reglas con `-LocalUser 'D:(A;;CC;;;<SID>)'` (SDDL) + `-RemoteAddress Internet`; log `aplicado a 2 de 2 usuario(s)`; exención solo `S-1-5-32-544` |
 | CA-07 | Generación de configuración en backend | ✓ | `whitelists.config` genera Squid, SquidGuard, PAC y script de PC |
 | CA-08 | Despliegue por laboratorio y grupo | ✓ | `/generate` + `/generated/:id/deploy`, estado por equipo en `navegacion_despliegue` |
 | CA-09 | Redespliegue automático al cambiar lista | ✓ | `programarSincronizacion` + auditoría `REDESPLEGUE_AUTOMATICO` |
 
-**Resumen HU-COM-09:** 9 CA implementados; proxy central verificado de extremo a
-extremo y despliegue `COMPLETADO` en `sgl-win` con las 14 reglas de firewall por
-SID de estudiante. Queda pendiente la prueba de navegación con sesión iniciada
-como estudiante (el terminal remoto corre como SYSTEM y la cuenta demo no tiene
-el privilegio *Iniciar sesión como trabajo por lotes*).
+**Resumen HU-COM-09:** 9 CA implementados y verificados de extremo a extremo,
+incluida la navegación con la sesión real de `7533841` en `sgl-win`
+(`youtube.com`/`facebook.com` 200, `example.com` 403). Queda como limitación
+conocida que los dominios de soporte (CDN) son una lista curada en
+`whitelists.config.js`.
 
 **Decisiones de diseño:**
 - El filtrado vive en un Squid central porque una PC puede evadir reglas locales; el firewall local solo garantiza que el tráfico salga por el proxy.
 - La configuración se publica como archivo y un timer del host la valida antes de recargar: un error de generación nunca deja el proxy sin servicio.
 - La sesión de la PC se registra como `sesion_activa` (reutilizada de HU-COM-01) para que el panel docente y el filtrado compartan la misma fuente.
+- Con HTTPS Squid solo ve el host del `CONNECT` (no el `Referer`), por eso cada sitio arrastra sus dominios de soporte/CDN (`SOPORTE_POR_SITIO`) de forma automática.
 - La exención de administrador se implementa por SID, igual que en HU-COM-06, para no bloquear la operación del equipo.
 
 

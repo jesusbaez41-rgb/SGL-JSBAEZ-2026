@@ -32,6 +32,15 @@ const LISTA_4 = '88888888-8888-4888-8888-888888888884';
 const SID_A = 'S-1-5-21-1-2-3-1111';
 const SID_B = 'S-1-5-21-1-2-3-2222';
 
+// google.com va siempre habilitado y arrastra sus dominios de soporte.
+const DOMINIOS_GOOGLE = [
+  'google.com',
+  'googleapis.com',
+  'googleusercontent.com',
+  'gstatic.com',
+  'gvt1.com',
+];
+
 process.env.NAV_AGENT_KEY = 'clave-agente-test';
 process.env.NAV_PROXY_HOST = '192.168.100.58';
 process.env.NAV_PROXY_PORT = '3128';
@@ -369,7 +378,7 @@ test('HU09-02 squid.conf: deny-by-default, unión de grupos y sin IP directa', (
   assert.doesNotMatch(texto, /auth_param bogus/);
   // La última regla de acceso cierra todo.
   assert.match(texto, /http_access deny all/);
-  assert.equal(resumen.dominios, 5);
+  assert.equal(resumen.dominios, 14);
   assert.equal(resumen.sesiones, 2);
 });
 
@@ -520,7 +529,7 @@ test('HU09-10 lista efectiva: unión de los grupos del estudiante (RN-016)', asy
   });
   try {
     const efectiva = await ctx.service.efectivas(USUARIO_ID);
-    assert.deepEqual(efectiva.dominios, ['google.com', 'moodle.org', 'python.org']);
+    assert.deepEqual(efectiva.dominios, [...DOMINIOS_GOOGLE, 'moodle.org', 'python.org']);
     assert.equal(efectiva.grupos.length, 2);
     assert.equal(efectiva.sin_grupo, false);
 
@@ -554,7 +563,7 @@ test('HU09-11 sesión del agente: registra IP y grupos (CA-04)', async () => {
     );
 
     assert.equal(respuesta.exento, false);
-    assert.deepEqual(respuesta.dominios, ['google.com', 'moodle.org', 'python.org']);
+    assert.deepEqual(respuesta.dominios, [...DOMINIOS_GOOGLE, 'moodle.org', 'python.org']);
     assert.deepEqual(respuesta.grupos, ['GRP-1A', 'GRP-1B']);
     assert.deepEqual(respuesta.proxy, { host: '192.168.100.58', port: 3128 });
 
@@ -604,7 +613,7 @@ test('HU09-13 generar: config por grupo, script publicado y auditoría (CA-07)',
     assert.ok(ctx.configuraciones.every((item) => item.config_squidguard.includes('pass none')));
     assert.equal(ctx.navegaciones.length, 1);
     assert.equal(generada.laboratorio.nombre, 'Laboratorio de Redes');
-    assert.equal(generada.resumen.dominios, 4);
+    assert.equal(generada.resumen.dominios, 12);
 
     assert.ok(fs.existsSync(path.join(ctx.tmp, 'sgl-navegacion.ps1')));
     assert.ok(fs.existsSync(path.join(ctx.tmp, 'sgl-squid.conf')));
@@ -639,4 +648,165 @@ test('HU09-14 desplegar: solo equipos encendidos y auditoría (CA-08)', async ()
   } finally {
     ctx.restore();
   }
+});
+
+const VALID = require('../src/modules/whitelists/whitelists.validators');
+
+test('HU09-15 dominios IDN, puertos, underscores y TLD corto', () => {
+  assert.equal(DOMAIN.normalizarDominio('xn--bcher-kva.example'), 'xn--bcher-kva.example');
+  assert.equal(DOMAIN.esDominioValido('xn--bcher-kva.example'), true);
+  assert.equal(DOMAIN.normalizarDominio('ejemplo.com:8080'), 'ejemplo.com');
+  assert.equal(DOMAIN.normalizarDominio('www.moodle.org'), 'moodle.org');
+  assert.equal(DOMAIN.esDominioValido('mal_dominio.com'), false);
+  assert.equal(DOMAIN.esDominioValido('a.c'), false);
+  assert.equal(DOMAIN.esDominioValido('sub-dominio.ejemplo.com'), true);
+});
+
+test('HU09-16 una URL con saltos de línea o metacaracteres no inyecta reglas', () => {
+  const inyecciones = [
+    'evil.com\nhttp_access allow all',
+    'evil.com\r\nhttp_access allow all',
+    'evil.com;http_access allow all',
+    'evil.com|allow all',
+    '`http_access allow all`',
+  ];
+  for (const url of inyecciones) {
+    const { texto } = CONFIG.construirSquidConfig({
+      proxy: { host: '192.168.100.58', port: 3128 },
+      grupos: [{ id: GRUPO_A, codigo: 'GRP-1A' }],
+      listas: [{ grupo_id: GRUPO_A, url }],
+      sesiones: [{ ip: '192.168.100.100', grupo_ids: [GRUPO_A] }],
+    });
+    assert.doesNotMatch(texto, /allow all/);
+    assert.equal(texto.split('\n').filter((l) => l.startsWith('http_access allow all')).length, 0);
+  }
+});
+
+test('HU09-17 sesiones con IP inválida o duplicada', () => {
+  const { texto, resumen } = CONFIG.construirSquidConfig({
+    proxy: { host: '192.168.100.58', port: 3128 },
+    grupos: [{ id: GRUPO_A, codigo: 'GRP-1A' }],
+    listas: [{ grupo_id: GRUPO_A, url: 'wikipedia.org' }],
+    sesiones: [
+      { ip: '999.999.999.999', grupo_ids: [GRUPO_A] },
+      { ip: '192.168.100.100', grupo_ids: [GRUPO_A] },
+      { ip: '192.168.100.100', grupo_ids: [GRUPO_A] },
+      { ip: '192.168.100.101', grupo_ids: [] },
+    ],
+  });
+  const src = texto.split('\n').filter((l) => l.startsWith('acl sgl_g_'));
+  assert.equal(src.length, 1);
+  assert.match(src[0], /src 192\.168\.100\.100$/);
+  assert.doesNotMatch(texto, /999\.999/);
+  assert.equal(resumen.sesiones, 4);
+});
+
+test('HU09-18 el PAC exige un host válido', () => {
+  assert.throws(() => CONFIG.construirPac({ host: '', port: 3128 }));
+  assert.throws(() => CONFIG.construirPac({ host: 'host con espacios', port: 3128 }));
+});
+
+test('HU09-19 la clave del agente se escapa en el script', () => {
+  const script = CONFIG.construirScriptPc({
+    usuarios: [{ uid: 'x', samba_sid: SID_A }],
+    proxy: { host: '192.168.100.58', port: 3128 },
+    agentKey: "a`b$('c')",
+    apiBase: 'http://192.168.100.58:8080/api',
+  });
+  assert.match(script, /\$agentKey = 'a`b\$\(''c''\)'/);
+});
+
+test('HU09-20 los usuarios con SID inválido se descartan del script', () => {
+  const script = CONFIG.construirScriptPc({
+    usuarios: [
+      { uid: 'malo', samba_sid: 'abc' },
+      { uid: 'bueno', samba_sid: SID_A },
+    ],
+    proxy: { host: '192.168.100.58', port: 3128 },
+    agentKey: 'k',
+    apiBase: 'http://192.168.100.58:8080/api',
+  });
+  assert.match(script, /\$usuariosSgl = @\('S-1-5-21-1-2-3-1111'\)/);
+  assert.doesNotMatch(script, /'abc'/);
+});
+
+test('HU09-21 los validadores solo aceptan enlaces http/https', () => {
+  const base = { grupo_id: GRUPO_A };
+  assert.equal(VALID.validateCrear({ ...base, url: 'ftp://example.com/archivo' }).length, 1);
+  assert.equal(VALID.validateCrear({ ...base, url: 'file:///etc/passwd' }).length, 1);
+  assert.equal(VALID.validateCrear({ ...base, url: 'https://moodle.org/aula' }).length, 0);
+  assert.equal(VALID.validateCrear({ ...base, url: 'moodle.org' }).length, 0);
+  assert.ok(VALID.validateCrear({ url: 'moodle.org' }).length >= 1);
+});
+
+test('HU09-22 el duplicado se detecta sin distinguir mayúsculas ni www', async (t) => {
+  const ctx = setup({ listas: [{ id: 'l1', grupo_id: GRUPO_A, url: 'moodle.org' }] });
+  t.after(() => ctx.restore());
+
+  await assert.rejects(
+    ctx.service.crear(request(), { grupo_id: GRUPO_A, url: 'Moodle.org' }),
+    (err) => err.status === 409,
+  );
+  await assert.rejects(
+    ctx.service.crear(request(), { grupo_id: GRUPO_A, url: 'www.moodle.org' }),
+    (err) => err.status === 409,
+  );
+});
+
+test('HU09-23 un grupo sin listas mantiene google.com y sin_grupo=false', async (t) => {
+  const ctx = setup({ listas: [] });
+  t.after(() => ctx.restore());
+
+  const efectiva = await ctx.service.efectivas(USUARIO_ID);
+  assert.deepEqual(efectiva.dominios, DOMINIOS_GOOGLE);
+  assert.equal(efectiva.sin_grupo, false);
+});
+
+test('HU09-24 la sesión del agente exige la clave y acepta SID desconocido', async (t) => {
+  const ctx = setup({ listas: [] });
+  t.after(() => ctx.restore());
+
+  await assert.rejects(
+    ctx.service.sesionAgente(request({ headers: {} }), {
+      hostname: 'sgl-win',
+      sid: SID_ESTUDIANTE,
+      ip: '192.168.100.100',
+    }),
+    (err) => err.status === 401,
+  );
+
+  const raro = await ctx.service.sesionAgente(request({ headers: { 'x-agent-key': 'clave-agente-test' } }), {
+    hostname: 'sgl-WIN',
+    sid: 'S-1-5-21-9-9-9-9999',
+    ip: '192.168.100.100',
+  });
+  assert.equal(raro.exento, true);
+  assert.deepEqual(raro.dominios, []);
+});
+test('HU09-25 los dominios de soporte se habilitan junto con el sitio (CSS/JS)', () => {
+  // Con HTTPS Squid solo ve el host: si no se habilitan los CDN, el navegador
+  // recibe el HTML pero no las hojas de estilo.
+  const dominios = CONFIG.expandirDominios(['https://www.facebook.com/', '10.0.0.1']);
+  assert.deepEqual(dominios, [
+    'cdninstagram.com',
+    'facebook.com',
+    'fbcdn.net',
+    'fbsbx.com',
+  ]);
+
+  // También se aplica al cargar un subdominio del sitio.
+  assert.ok(CONFIG.expandirDominios(['es.wikipedia.org']).includes('wikimedia.org'));
+  // Un dominio sin soporte conocido queda igual.
+  assert.deepEqual(CONFIG.expandirDominios(['moodle.org']), ['moodle.org']);
+  assert.deepEqual(CONFIG.expandirDominios([]), []);
+
+  const { texto } = CONFIG.construirSquidConfig({
+    proxy: { host: '192.168.100.58', port: 3128 },
+    grupos: [{ id: GRUPO_A, codigo: 'GRP-1A' }],
+    listas: [{ grupo_id: GRUPO_A, url: 'facebook.com' }],
+    sesiones: [{ ip: '192.168.100.100', grupo_ids: [GRUPO_A] }],
+  });
+  assert.match(texto, /dstdomain [^\n]*\.facebook\.com/);
+  assert.match(texto, /dstdomain [^\n]*\.fbcdn\.net/);
+  assert.match(texto, /dstdomain [^\n]*\.cdninstagram\.com/);
 });

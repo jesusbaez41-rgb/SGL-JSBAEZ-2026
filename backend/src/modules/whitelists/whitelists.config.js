@@ -24,6 +24,15 @@ function normalizarProxy(proxy = {}) {
   return { host, port: puerto };
 }
 
+function esIpValida(valor) {
+  const ip = String(valor || '').trim();
+  if (!ip) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+    return ip.split('.').every((parte) => Number(parte) <= 255);
+  }
+  return ip.includes(':') && /^[0-9a-f:]+$/i.test(ip);
+}
+
 function aclDeGrupo(grupo) {
   return `${nombreAcl('sgl_g', grupo.codigo)}_${hashCorto(grupo.id)}`;
 }
@@ -37,6 +46,79 @@ function aclDeDominios(grupo) {
  * No aplica a estudiantes sin grupo: RN-016 sigue siendo deny-by-default.
  */
 const DOMINIOS_BASE = Object.freeze(['google.com']);
+
+/**
+ * HU-COM-09/RN-016: dominios de soporte de cada sitio.
+ *
+ * Con HTTPS Squid solo ve el host del CONNECT: cada host es una petición
+ * distinta. Un sitio moderno reparte el CSS, el JS y las imágenes entre CDNs
+ * de terceros, así que habilitar solo el dominio principal devuelve el HTML
+ * sin estilos ("se ve como HTML puro"). Al habilitar un sitio se habilitan
+ * también sus dominios de soporte, sin que el administrador los cargue a mano.
+ *
+ * Para sumar un sitio nuevo basta con agregar su entrada acá.
+ */
+const SOPORTE_POR_SITIO = Object.freeze({
+  'google.com': ['gstatic.com', 'googleusercontent.com', 'googleapis.com', 'gvt1.com'],
+  'youtube.com': [
+    'ytimg.com',
+    'googlevideo.com',
+    'youtube-nocookie.com',
+    'ggpht.com',
+    'googleusercontent.com',
+    'gstatic.com',
+  ],
+  'facebook.com': ['fbcdn.net', 'cdninstagram.com', 'fbsbx.com'],
+  'instagram.com': ['cdninstagram.com', 'fbcdn.net'],
+  'wikipedia.org': ['wikimedia.org'],
+  'wikimedia.org': ['wikipedia.org'],
+  'discord.com': ['discordapp.com', 'discordapp.net', 'discord.gg'],
+  'twitter.com': ['twimg.com'],
+  'x.com': ['twimg.com'],
+  'github.com': ['githubassets.com', 'githubusercontent.com'],
+  'reddit.com': ['redditstatic.com', 'redditmedia.com', 'redd.it'],
+  'stackoverflow.com': ['sstatic.net', 'stackexchange.com'],
+  'twitch.tv': ['ttvnw.net', 'jtvnw.net'],
+  'spotify.com': ['scdn.co', 'spotifycdn.com'],
+  'netflix.com': ['nflxvideo.net', 'nflximg.net', 'nflxext.com'],
+  'tiktok.com': ['tiktokcdn.com', 'tiktokcdn-us.com'],
+  'linkedin.com': ['licdn.com'],
+  'pinterest.com': ['pinimg.com'],
+  'whatsapp.com': ['whatsapp.net'],
+  'telegram.org': ['t.me', 'telegram.me'],
+  'chatgpt.com': ['oaistatic.com', 'oaiusercontent.com'],
+  'openai.com': ['oaistatic.com', 'oaiusercontent.com'],
+  'canva.com': ['canvastatic.com'],
+  'amazon.com': ['media-amazon.com', 'images-amazon.com'],
+});
+
+/**
+ * Agrega a la lista los dominios de soporte de cada sitio habilitado.
+ * La expansión es transitiva y termina porque el resultado es un conjunto.
+ */
+function expandirDominios(dominios = []) {
+  const pendientes = [];
+  for (const dominio of dominios) {
+    const limpio = normalizarDominio(dominio);
+    if (esDominioValido(limpio)) pendientes.push(limpio);
+  }
+
+  const resultado = new Set();
+  while (pendientes.length) {
+    const dominio = pendientes.pop();
+    if (resultado.has(dominio)) continue;
+    resultado.add(dominio);
+    for (const sitio of Object.keys(SOPORTE_POR_SITIO)) {
+      if (dominio !== sitio && !dominio.endsWith(`.${sitio}`)) continue;
+      for (const soporte of SOPORTE_POR_SITIO[sitio]) {
+        const limpio = normalizarDominio(soporte);
+        if (esDominioValido(limpio) && !resultado.has(limpio)) pendientes.push(limpio);
+      }
+    }
+  }
+
+  return [...resultado].sort((a, b) => a.localeCompare(b, 'es'));
+}
 
 /**
  * Genera el squid.conf completo a partir de las listas y las sesiones activas.
@@ -60,18 +142,16 @@ function construirSquidConfig(datos = {}) {
 
   const dominiosPorGrupo = new Map();
   for (const fila of listas) {
-    const dominio = dominioSquid(fila.url);
-    if (!dominio) continue;
+    const dominio = normalizarDominio(fila.url);
+    if (!esDominioValido(dominio)) continue;
     if (!dominiosPorGrupo.has(fila.grupo_id)) dominiosPorGrupo.set(fila.grupo_id, new Set());
     dominiosPorGrupo.get(fila.grupo_id).add(dominio);
   }
 
-  const dominiosBase = DOMINIOS_BASE.map((dominio) => dominioSquid(dominio)).filter(Boolean);
-
   const ipsPorGrupo = new Map();
   for (const sesion of sesiones) {
     const ip = String(sesion.ip || '').trim();
-    if (!/^[0-9a-f.:]+$/i.test(ip)) continue;
+    if (!esIpValida(ip)) continue;
     for (const grupoId of sesion.grupo_ids || []) {
       if (!ipsPorGrupo.has(grupoId)) ipsPorGrupo.set(grupoId, new Set());
       ipsPorGrupo.get(grupoId).add(ip);
@@ -83,9 +163,12 @@ function construirSquidConfig(datos = {}) {
   const resumen = { grupos: [], dominios: 0, sesiones: sesiones.length };
 
   for (const grupo of grupos) {
-    const dominios = [
-      ...new Set([...(dominiosPorGrupo.get(grupo.id) || []), ...dominiosBase]),
-    ].sort();
+    const dominios = expandirDominios([
+      ...(dominiosPorGrupo.get(grupo.id) || []),
+      ...DOMINIOS_BASE,
+    ])
+      .map(dominioSquid)
+      .filter(Boolean);
     const ips = [...(ipsPorGrupo.get(grupo.id) || [])].sort();
     if (!dominios.length) continue;
 
@@ -229,6 +312,7 @@ function construirScriptPc({ usuarios, proxy, agentKey, apiBase, exencionAdmin =
     `$usuariosSgl = @(${listaSids})`,
     `$proxyHost = ${psQuote(proxyOk.host)}`,
     `$proxyPort = ${proxyOk.port}`,
+    '$proxyUrl = "http://" + $proxyHost + ":" + $proxyPort',
     `$apiUrl = ${psQuote(`${api}/navigation/session`)}`,
     `$apiLogout = ${psQuote(`${api}/navigation/logout`)}`,
     `$agentKey = ${psQuote(agentKey || '')}`,
@@ -264,7 +348,7 @@ function construirScriptPc({ usuarios, proxy, agentKey, apiBase, exencionAdmin =
     'function ModoLogout {',
     '  $cuerpo = @{ hostname = $env:COMPUTERNAME } | ConvertTo-Json -Compress',
     '  try {',
-    '    Invoke-RestMethod -Uri $apiLogout -Method Post -Headers @{ "x-agent-key" = $agentKey } -ContentType "application/json" -Body $cuerpo -TimeoutSec 10 | Out-Null',
+    '    Invoke-RestMethod -Uri $apiLogout -Proxy $proxyUrl -Method Post -Headers @{ "x-agent-key" = $agentKey } -ContentType "application/json" -Body $cuerpo -TimeoutSec 10 | Out-Null',
     "    Log 'sesion cerrada reportada'",
     '  } catch {',
     "    Log ('no se pudo reportar el cierre de sesion: ' + $_.Exception.Message)",
@@ -284,17 +368,26 @@ function construirScriptPc({ usuarios, proxy, agentKey, apiBase, exencionAdmin =
     "  if (-not $esSgl) { Log 'usuario fuera de los grupos SGL: sin proxy'; exit 0 }",
     '  $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" -and $_.InterfaceAlias -notlike "*Loopback*" } | Select-Object -First 1).IPAddress',
     '  $cuerpo = @{ hostname = $env:COMPUTERNAME; sid = $identidad.User.Value; ip = $ip } | ConvertTo-Json',
-    '  try {',
-    '    $resp = Invoke-RestMethod -Uri $apiUrl -Method Post -Headers @{ "x-agent-key" = $agentKey } -ContentType "application/json" -Body $cuerpo -TimeoutSec 10',
-    '  } catch {',
+    '  # El firewall del alumno bloquea 80/443/8080 directos: el agente consulta',
+    '  # la API a traves del proxy de Squid usando el nombre del dominio.',
+    '  $resp = $null',
+    '  for ($i = 1; $i -le 3 -and -not $resp; $i++) {',
+    '    try {',
+    '      $resp = Invoke-RestMethod -Uri $apiUrl -Proxy $proxyUrl -Method Post -Headers @{ "x-agent-key" = $agentKey } -ContentType "application/json" -Body $cuerpo -TimeoutSec 15',
+    '    } catch {',
+    '      Log ("intento " + $i + " sin registrar la sesion: " + $_.Exception.Message)',
+    '      Start-Sleep -Seconds 10',
+    '    }',
+    '  }',
+    '  if (-not $resp) {',
     '    # Fail-closed: sin registro no se configura proxy y la navegacion queda bloqueada.',
-    '    Log ("no se pudo registrar la sesion: " + $_.Exception.Message)',
+    '    Log "no se pudo registrar la sesion: se agotaron los intentos"',
     '    exit 1',
     '  }',
     '  Set-ItemProperty -Path $internet -Name ProxyEnable -Value 1 -Type DWord',
     '  Set-ItemProperty -Path $internet -Name ProxyServer -Value ($proxyHost + ":" + $proxyPort)',
     "  Set-ItemProperty -Path $internet -Name ProxyOverride -Value '<local>;*.clockwork.local;*.local;192.168.100.*'",
-    '  Log ("sesion registrada: grupos=" + ($resp.grupos -join ",") + " dominios=" + $resp.dominios.Count)',
+    '  Log ("sesion registrada: grupos=" + ($resp.data.grupos -join ",") + " dominios=" + $resp.data.dominios.Count)',
     '  exit 0',
     '}',
     '',
@@ -310,6 +403,8 @@ function construirScriptPc({ usuarios, proxy, agentKey, apiBase, exencionAdmin =
 
 module.exports = {
   DOMINIOS_BASE,
+  SOPORTE_POR_SITIO,
+  expandirDominios,
   construirSquidConfig,
   construirSquidGuard,
   construirPac,

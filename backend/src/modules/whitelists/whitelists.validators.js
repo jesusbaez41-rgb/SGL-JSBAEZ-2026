@@ -3,6 +3,11 @@ const { normalizarDominio, esDominioValido } = require('./whitelists.domain');
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Alta de dominio en la lista blanca de un grupo (RN-016). */
+function esquemaNoWeb(url) {
+  const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(url || '').trim());
+  return Boolean(match) && !/^https?$/i.test(match[1]);
+}
+
 function validateCrear(body) {
   const errors = [];
   const grupoId = String(body.grupo_id || '').trim();
@@ -13,6 +18,8 @@ function validateCrear(body) {
 
   if (!url) {
     errors.push('La URL es obligatoria.');
+  } else if (esquemaNoWeb(url)) {
+    errors.push('Solo se permiten enlaces http o https.');
   } else if (!esDominioValido(normalizarDominio(url))) {
     errors.push('La URL debe ser un dominio válido (por ejemplo ejemplo.com), sin IP ni puerto.');
   }
@@ -35,6 +42,7 @@ function validateActualizar(body) {
   if (body.url !== undefined) {
     const url = String(body.url || '').trim();
     if (!url) errors.push('La URL no puede quedar vacía.');
+    else if (esquemaNoWeb(url)) errors.push('Solo se permiten enlaces http o https.');
     else if (!esDominioValido(normalizarDominio(url))) {
       errors.push('La URL debe ser un dominio válido (por ejemplo ejemplo.com).');
     }

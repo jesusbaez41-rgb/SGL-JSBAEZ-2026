@@ -28,6 +28,7 @@ const {
 } = require('./whitelists.domain');
 const {
   DOMINIOS_BASE,
+  expandirDominios,
   construirSquidConfig,
   construirSquidGuard,
   construirPac,
@@ -107,7 +108,7 @@ async function efectivas(usuarioId) {
   return {
     usuario: { id: datos.id, uid: datos.uid, nombre_completo: datos.nombre_completo },
     grupos: grupos.map((grupo) => ({ id: grupo.id, codigo: grupo.codigo })),
-    dominios: unirDominios([
+    dominios: expandirDominios([
       ...entradas.map((entrada) => toPlain(entrada).url),
       ...(grupos.length ? DOMINIOS_BASE : []),
     ]),
@@ -345,7 +346,11 @@ async function generarBundle(req, laboratorioId) {
   for (const grupo of grupos) {
     const data = toPlain(grupo);
     // google.com va siempre habilitado para los grupos (DOMINIOS_BASE).
-    const dominios = [...new Set([...unirDominios(listasPorGrupo.get(data.id) || []), ...DOMINIOS_BASE])];
+    // expandirDominios suma el CSS/JS que cada sitio sirve desde su CDN.
+    const dominios = expandirDominios([
+      ...unirDominios(listasPorGrupo.get(data.id) || []),
+      ...DOMINIOS_BASE,
+    ]);
     dominiosTotales += dominios.length;
     const configSquid = construirSnippetGrupo(data, dominios);
     const configSquidGuard = construirSquidGuard(data, dominios);
@@ -396,10 +401,10 @@ async function generarBundle(req, laboratorioId) {
       const data = toPlain(grupo);
       return {
         codigo: data.codigo,
-        dominios: new Set([
+        dominios: expandirDominios([
           ...unirDominios(listasPorGrupo.get(data.id) || []),
           ...DOMINIOS_BASE,
-        ]).size,
+        ]).length,
       };
     }),
     dominios: dominiosTotales,
@@ -753,7 +758,7 @@ async function sesionAgente(req, payload = {}) {
   const entradas = grupoIds.length
     ? await ListaBlancaUrl.findAll({ where: { grupo_id: grupoIds, activa: true } })
     : [];
-  const dominios = unirDominios([
+  const dominios = expandirDominios([
     ...entradas.map((entrada) => toPlain(entrada).url),
     ...(grupos.length ? DOMINIOS_BASE : []),
   ]);
