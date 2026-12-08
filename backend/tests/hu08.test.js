@@ -452,9 +452,85 @@ test('HU08-06 un equipo sin agente MeshCentral queda pendiente con mensaje', asy
   assert.equal(ctx.meshCalls.length, 0);
 });
 
-test('HU08-07 la desinstalación exige comando definido (CA-04)', async (t) => {
+test('HU08-07 permite desinstalar un EXE sin comando manual (CA-04)', async (t) => {
   const ctx = setup({
-    apps: [makeApp({ ruta_instalador: '/opt/sgl-instaladores/vlc.exe' })],
+    apps: [
+      makeApp({
+        nombre: 'VLC',
+        ruta_instalador: '/opt/sgl-instaladores/vlc-3.0.2.4.exe',
+        parametros_silenciosos: '/S',
+        ruta_ejecutable: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe',
+      }),
+    ],
+  });
+  t.after(() => ctx.restore());
+
+  const despliegue = await ctx.service.create(request(), {
+    app_id: APP_ID,
+    laboratorio_id: LAB_ID,
+    tipo: 'DESINSTALAR',
+  });
+  await flush();
+
+  assert.equal(despliegue.tipo, 'DESINSTALAR');
+  // Para un EXE no hace falta enviar el instalador: se usa el desinstalador
+  // que ya está en la PC.
+  assert.equal(ctx.meshCalls.filter((c) => c.fase === 'ENVIANDO').length, 0);
+  const ejecucion = ctx.meshCalls.find((c) => c.fase === 'EJECUTANDO');
+  assert.ok(ejecucion);
+  assert.equal(ejecucion.tipo, 'DESINSTALAR');
+  assert.equal(ejecucion.comandoDesinstalacion, null);
+  assert.equal(ejecucion.rutaRemota, null);
+  // El bridge necesita estos datos para localizar el desinstalador real.
+  assert.equal(ejecucion.nombreApp, 'VLC');
+  assert.equal(ejecucion.rutaEjecutable, 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe');
+});
+
+test('HU08-19 la desinstalación de MSI sí descarga el paquete (CA-04)', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.restore());
+
+  const despliegue = await ctx.service.create(request(), {
+    app_id: APP_ID,
+    laboratorio_id: LAB_ID,
+    tipo: 'DESINSTALAR',
+  });
+  await flush();
+
+  assert.equal(despliegue.tipo, 'DESINSTALAR');
+  const envio = ctx.meshCalls.find((c) => c.fase === 'ENVIANDO');
+  assert.ok(envio);
+  const ejecucion = ctx.meshCalls.find((c) => c.fase === 'EJECUTANDO');
+  assert.equal(ejecucion.tipo, 'DESINSTALAR');
+  assert.equal(ejecucion.rutaRemota, 'C:\\Windows\\Temp\\instalador.msi');
+});
+
+test('HU08-20 la instalación envía nombre y ruta del ejecutable para crear accesos (CA-10)', async (t) => {
+  const ctx = setup({
+    apps: [
+      makeApp({
+        nombre: 'Audacity',
+        ruta_instalador: '/opt/sgl-instaladores/audacity-4.0.2.msi',
+        parametros_silenciosos: '/qn /norestart',
+        ruta_ejecutable: 'C:\\Program Files\\Audacity 4\\bin\\Audacity4.exe',
+      }),
+    ],
+  });
+  t.after(() => ctx.restore());
+
+  await ctx.service.create(request(), { app_id: APP_ID, laboratorio_id: LAB_ID, tipo: 'INSTALAR' });
+  await flush();
+
+  const ejecucion = ctx.meshCalls.find((c) => c.fase === 'EJECUTANDO');
+  assert.ok(ejecucion);
+  assert.equal(ejecucion.tipo, 'INSTALAR');
+  assert.equal(ejecucion.nombreApp, 'Audacity');
+  assert.equal(ejecucion.rutaEjecutable, 'C:\\Program Files\\Audacity 4\\bin\\Audacity4.exe');
+});
+
+test('HU08-18 rechaza desinstalar un paquete que no es instalador (CA-04)', async (t) => {
+  const ctx = setup({
+    apps: [makeApp({ ruta_instalador: '/opt/sgl-instaladores/app.zip' })],
   });
   t.after(() => ctx.restore());
 
@@ -463,6 +539,7 @@ test('HU08-07 la desinstalación exige comando definido (CA-04)', async (t) => {
     400,
     'DESINSTALACION_NO_DEFINIDA',
   );
+  assert.equal(ctx.despliegues.length, 0);
 });
 
 test('HU08-08 reintenta los equipos pendientes que ya estan encendidos (CA-08)', async (t) => {

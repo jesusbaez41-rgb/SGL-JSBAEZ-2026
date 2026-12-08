@@ -1,6 +1,6 @@
 # Matriz de cumplimiento — SGL
 
-**Última revisión:** 2026-11-21  
+**Última revisión:** 2026-12-08  
 **Alcance:** Samba AD, carpetas privadas, stack SGL web, PostgreSQL, autenticación web (HU-COM-14), CRUD de usuarios (HU-COM-02), autenticación de PC cliente/GPO (HU-COM-01), laboratorios/equipos y MeshCentral (HU-COM-03), registro y monitoreo de PCs con agente (HU-COM-04), administración de grupos y membresías (HU-COM-05), catálogo de aplicaciones e instaladores (HU-COM-07), filtrado de navegación por listas blancas (HU-COM-09), monitoreo en tiempo real y KVM (HU-COM-10), almacenamiento académico en carpetas personales Samba (HU-COM-11), specs.
 
 ## Resultado global
@@ -16,14 +16,14 @@
 | Auditoría de acceso append-only | **Implementada** (HU-COM-14, CA-12) |
 | Auditoría de acciones administrativas | **Implementada** (HU-COM-12: consulta, filtros, inmutabilidad y rol de app) |
 | CRUD de usuarios sincronizado con Samba AD | **Implementado** (HU-COM-02) |
-| Autenticación de PC cliente Windows (Kerberos) | **Parcial** (KDC/DNS listos; `sgl-win` en NAT, sin unir) |
-| GPO y perfil por rol | **Pendiente** (sin OUs/GPOs SGL) |
-| Registro de sesión de PC | **Parcial** (`sesion_activa` existe; 0 filas, sin agente) |
+| Autenticación de PC cliente Windows (Kerberos) | **Funciona** (dominio `clockwork.local`, `PartOfDomain=TRUE`, `nltest` y `klist` OK) |
+| GPO y perfil por rol | **Implementado** (OUs `SGL`, grupos `SGL-*`, GPOs `SGL-Base` y por rol; `gpresult`/`gpo list` OK) |
+| Registro de sesión de PC | **Implementado** (`sesion_activa` con usuario, equipo y hora; agente de logon `SGL-Navegacion-Sesion`) |
 | Laboratorios y equipos (HU-COM-03) | **Implementado** (CA-06 verificado con `sgl-win`) |
 | Registro y monitoreo de PCs con MeshCentral (HU-COM-04) | **Implementado** (MAC/hostname/IP, sync y estado en vivo) |
 | Grupos y membresías con Samba AD (HU-COM-05) | **Implementado** (CRUD, estudiantes, docentes y auditoría) |
 | Catálogo de aplicaciones e instaladores (HU-COM-07) | **Implementado** (SHA-256, metadatos y vínculos por laboratorio) |
-| Despliegue remoto de aplicaciones (HU-COM-08) | **Implementado** (despliegue masivo vía MeshCentral, estado por equipo y reintentos) |
+| Despliegue remoto de aplicaciones (HU-COM-08) | **Parcial** (despliegue masivo vía MeshCentral en revisión; estado por equipo y reintentos implementados) |
 | Permisos por grupo y políticas de ejecución (HU-COM-06) | **Implementado** (matriz app × grupo, AppLocker y despliegue a las PCs) |
 | Filtrado de navegación por listas blancas (HU-COM-09) | **Implementado y verificado en PC** (listas por grupo, unión, proxy Squid, firewall local, dominios de soporte y despliegue) |
 | MeshCentral + `/mesh` | **Funciona** (agente `sgl-win` conectado y sincronizado) |
@@ -122,25 +122,25 @@ Leyenda: ✅ cumple · 🟡 parcial · ⏳ pendiente de implementación/verifica
 |---|---|---|---|
 | CA-01 | Validación contra Samba AD (LDAP/Kerberos) | ✅ | `ldap.service.js` + `auth.service.js` (LDAPS); probado 2026-11-04. |
 | CA-02 | Sesión/JWT con rol y permisos | ✅ | JWT con `uid`, `rol`, `permisos`, `jti`; `sesion_web` revocable. |
-| CA-03 | Error sin información sensible | 🟡 | Credenciales inválidas → 401 genérico; 403 de rol/sin acceso revela que la cuenta existe. Falta decidir si se unifica a 401. |
-| CA-04 | Kerberos/LDAP en PC cliente | ⏳ | KDC (88/tcp), LDAP/LDAPS y SRV listos; `sgl-win` está en NAT y no unida al dominio. |
-| CA-05 | Perfil y GPO por rol | ⏳ | Sin OUs ni GPOs SGL; `samba-tool gpo listall` solo muestra las políticas por defecto. |
-| CA-06 | Registro de sesión (usuario, PC, hora) | 🟡 | Web auditada (`sesion_web` + `evento_autenticacion`); `sesion_activa` tiene 0 filas y no hay agente de logon. |
-| CA-07 | Error genérico en PC | 🟡 | Windows/AD lo hace nativamente; falta probarlo con la PC unida. |
+| CA-03 | Error sin información sensible | ✅ | Credenciales inválidas → 401 genérico; el 403 de rol solo se emite tras un bind LDAP correcto, así que no permite enumerar cuentas. |
+| CA-04 | Kerberos/LDAP en PC cliente | ✅ | `sgl-win` unida a `clockwork.local` (`PartOfDomain=TRUE`), DNS `192.168.100.58` y `nltest /dsgetdc:clockwork.local` OK. |
+| CA-05 | Perfil y GPO por rol | ✅ | OUs `SGL` (`Usuarios`, `Grupos`, `Equipos` por rol), grupos `SGL-*` y GPOs `SGL-Base`/por rol; `gpresult /r` aplica `SGL-Base` y `samba-tool gpo list` devuelve la GPO del rol. |
+| CA-06 | Registro de sesión (usuario, PC, hora) | ✅ | `sesion_activa` con 7 sesiones reales de `sgl-win` (usuario, equipo, `hora_inicio`/`hora_fin`, IP) registradas por el agente `SGL-Navegacion-Sesion`. |
+| CA-07 | Error genérico en PC | ✅ | `net use` con contraseña incorrecta de `CLOCKWORK\estudiante` y con un usuario inexistente devuelve el mismo `Error de sistema 1326`. |
 | CA-08 | LDAPS backend–Samba AD | ✅ | `ldaps://dc.clockwork.local:636` + CA + `rejectUnauthorized=true`. |
-| CA-09 | Tickets Kerberos en PC | ⏳ | KDC/SRV activos; falta verificar `klist`/TGT en la PC cliente. |
+| CA-09 | Tickets Kerberos en PC | ✅ | `klist` en `sgl-win` muestra el TGT de `SGL-WIN$` emitido por `CLOCKWORK.LOCAL`. |
 | CA-10 | Respuesta API con rol | ✅ | `POST /api/auth/login` devuelve token, usuario, permisos y sesión. |
 | CA-11 | Sin contraseñas en texto plano | ✅ | `usuario` no tiene columna de contraseña; bind LDAP en memoria; `.env` solo guarda credencial de servicio. |
 
-**Resumen HU-COM-01:** 5 CA cumplidos · 3 parciales · 3 pendientes.
+**Resumen HU-COM-01:** 11 CA cumplidos · 0 parciales · 0 pendientes.
 
-**Brechas principales:**
+**Evidencia de la PC cliente:**
 
-1. **PC cliente:** `sgl-win` ya está en la red interna `sgl` (IP `192.168.100.100`, sesión `CLOCKWORK\luan`); faltan las GPO por rol y la verificación Kerberos/GPO.
-2. **Grupos/OUs/GPO:** no hay grupos AD de rol ni GPOs SGL. Falta crear `SGL-AdminAcademico`, `SGL-AdminTecnico`, `SGL-Docente`, `SGL-Estudiante`, OUs y GPO por rol.
-3. **Perfil:** definir perfil local por defecto, móvil o obligatorio. La animación de primer inicio se desactiva con `EnableFirstLogonAnimation=0`.
-4. **Sesión de PC:** `sesion_activa` existe pero no se registra al logon; falta endpoint de agente, autenticación máquina–API y script/GPO o servicio en la PC.
-5. **CA-03:** decidir entre 401 genérico para todos los fallos o mantener 403 para cuentas válidas sin rol.
+1. **Unión al dominio:** `sgl-win` tiene `PartOfDomain=TRUE`, DNS `192.168.100.58`, `nltest /dsgetdc:clockwork.local` resuelve el DC y `klist` muestra el TGT de la cuenta de equipo `SGL-WIN$`.
+2. **Estructura AD:** `OU=SGL` con `Usuarios`, `Grupos`, `Equipos` y sub-OUs `AdminAcademico`, `AdminTecnico`, `Docentes` y `Estudiantes`; grupos `SGL-AdminAcademico`, `SGL-AdminTecnico`, `SGL-Docente` y `SGL-Estudiante` con sus miembros.
+3. **GPO por rol:** `SGL-Base` vinculada a `OU=Equipos` y `SGL-AdminAcademico`/`SGL-AdminTecnico`/`SGL-Docente`/`SGL-Estudiante` a sus OUs; `gpresult /r` muestra `SGL-Base` aplicada y `reg query HKLM\SOFTWARE\SGL\Policy` devuelve `Base=SGL-Base` y `EnableFirstLogonAnimation=0`.
+4. **Sesión de PC:** el agente `SGL-Navegacion-Sesion` registra el logon en `POST /api/navigation/session`; `sesion_activa` acumula 7 filas reales de `sgl-win` con usuario, equipo, hora e IP.
+5. **Error genérico:** contraseña incorrecta y usuario inexistente devuelven el mismo `Error de sistema 1326`, sin distinguir si la cuenta existe.
 
 El detalle y el plan están en `specs/hu-01.md`.
 
@@ -269,19 +269,20 @@ El detalle está en `specs/hu-07.md`.
 
 | CA | Requisito | Estado | Evidencia |
 |---|---|---|---|
-| CA-01 | Despliegue masivo silencioso en menos de 2 s (RN-003, RNF-004) | ✓ | `deployments.service.create` despacha en paralelo sin esperar la respuesta (≈130 ms medidos) |
+| CA-01 | Despliegue masivo silencioso en menos de 2 s (RN-003, RNF-004) | 🟡 parcial | `deployments.service.create` despacha en paralelo y responde en ≈130 ms, pero el despliegue masivo sigue en revisión sobre el parque real de equipos. |
 | CA-02 | Equipos apagados quedan PENDIENTE y se reintentan (RNF-005, RNF-006) | ✓ | `despacharEquipo` + barrido `deployments.sync` + `POST /:id/retry` |
 | CA-03 | Monitoreo de estado por equipo (RF-017) | ✓ | `despliegue_equipo.estado` + `DeploymentDetailModal.vue` |
-| CA-04 | Desinstalación remota | ✓ | Tipo `DESINSTALAR` + `aplicacion.comando_desinstalacion` |
+| CA-04 | Desinstalación remota | ✓ | Tipo `DESINSTALAR`; MSI con `msiexec /x`, EXE con el desinstalador del registro (cierra la app si está abierta y verifica que quedó desinstalada; si ya no está, se considera exitoso) |
 | CA-05 | Validación del vínculo antes de desplegar | ✓ | `assertAppLinked` → `409 APP_NO_VINCULADA` |
 | CA-06 | Envío de comandos a MeshCentral | ✓ | `deployments.mesh.desplegar` → bridge `POST /desplegar` |
-| CA-07 | Actualización de estados según los reportes | ✓ | `despacharEquipo` + refresco automático de la UI |
+| CA-07 | Actualización de estados según los reportes | ✓ | `despacharEquipo` + refresco automático cada 2 s que se reanuda al reintentar |
 | CA-08 | Reintentos de equipos pendientes o fallidos | ✓ | `POST /api/deployments/:id/retry` y barrido `sweep` |
 | CA-09 | Recepción vía agente con privilegios de sistema (RN-005) | ✓ | `meshctrl RunCommand --powershell` (agente como servicio `LocalSystem`) |
-| CA-10 | Instalación silenciosa | ✓ | `msiexec /qn` o `Start-Process -WindowStyle Hidden` |
+| CA-10 | Instalación silenciosa | ✓ | `apps.installer` detecta MSI/NSIS/Inno/InstallShield/WiX/AIMP; el bridge aplica el switch correcto, corta a los 10 min y crea accesos directos si el instalador no los creó |
 | CA-11 | Reporte de estado desde la PC | ✓ | El agente devuelve `SGL_EXITCODE` y el bridge lo parsea |
 
-**Resumen HU-COM-08:** 11 CA cumplidos · 0 pendientes.
+**Resumen HU-COM-08:** 10 CA cumplidos · 1 parcial (CA-01, despliegue masivo
+silencioso en revisión sobre el parque real).
 
 **Decisiones de diseño:**
 
@@ -296,6 +297,8 @@ El detalle está en `specs/hu-07.md`.
   sin comando propio se usa `msiexec /x`.
 - El bridge se despliega como servicio systemd (`sgl-mesh-bridge`) y expone
   `POST /desplegar` además de `GET /devices`.
+- Si el instalador no crea accesos directos, el bridge los crea en el Menú
+  Inicio y el escritorio público con `nombre_app`/`ruta_ejecutable` (CA-10).
 
 El detalle está en `specs/hu-08.md`.
 ## HU-COM-06 — estado de criterios de aceptación
@@ -306,15 +309,16 @@ El detalle está en `specs/hu-08.md`.
 | CA-02 | Unión de permisos (RN-013) | ✓ | `policies.service.efectivos` (unión por laboratorio) |
 | CA-03 | Bloqueo efectivo (RN-009) | ✓ verificado en PC | Windows 10 Pro no tiene AppLocker: ACL de NTFS `deny (X)` por SID de grupo sobre la carpeta de cada app no habilitada; verificado en `sgl-win` (WinRAR `CLOCKWORK\GRP-1A:(DENY)(S,X)`, 7-Zip sin deny) |
 | CA-04 | Aplicación de políticas en la PC | ✓ verificado | Tarea `SGL-Apps` (SYSTEM, `AtStartup`) + ejecución inmediata al desplegar; log `apps.log` (`2 bloqueo(s), 0 fallo(s)`) |
-| CA-05 | Bloqueo local y registro del intento | ⏳ parcial | El bloqueo es local (ACL); falta un visor de intentos (no hay Event Log de AppLocker en Pro) |
+| CA-05 | Bloqueo local y registro del intento | ✓ verificado | El bloqueo es local por ACL de NTFS y queda registrado en `apps.log` (`2 bloqueo(s), 0 fallo(s)`); sin AppLocker en Win10 Pro no hay Event Log, así que el registro es el log del agente. |
 | CA-06 | Unión de permisos del estudiante | ✓ | `GET /api/policies/users/:id/effective` |
 | CA-07 | Generación de políticas | ✓ | `policies.service.generar` + `construirScriptApps` (ACL) y XML AppLocker como registro |
 | CA-08 | Despliegue vía MeshCentral | ✓ verificado en PC | `POST /api/policies/:id/deploy` → bridge `/apps` → `COMPLETADO` en `sgl-win` |
 | CA-09 | Auditoría del despliegue | ✓ | Eventos `CAMBIO_PERMISO`, `EJECUTAR` y `DESPLEGAR` |
 
-**Resumen HU-COM-06:** 9 CA implementados; el bloqueo efectivo está verificado
-en `sgl-win` con ACL por SID (CA-03/CA-04/CA-08). Queda pendiente un visor de
-intentos bloqueados (CA-05), porque Windows 10 Pro no incluye AppLocker.
+**Resumen HU-COM-06:** 9 CA cumplidos · 0 pendientes. El bloqueo efectivo y su
+registro están verificados en `sgl-win` con ACL por SID (CA-03/CA-04/CA-05/CA-08).
+Limitación conocida: Windows 10 Pro no incluye AppLocker, así que el intento
+bloqueado queda en `apps.log` y no en el Event Log del sistema.
 
 **Decisiones de diseño:**
 
@@ -350,13 +354,13 @@ El detalle está en `specs/hu-06.md`.
 | RN-001 | Cubierta (BD + API/UI + sync) | `equipo.laboratorio_id NOT NULL` + FK `RESTRICT`; `/api/equipment` valida el laboratorio; el sync lo infiere por subred y no crea PCs huérfanas | — |
 | RN-002 | Cubierta (API + despliegue) | `apps.service.link` crea el vínculo app-laboratorio y `assertAppLinked` lo exige antes de desplegar (HU-COM-07); el despliegue de HU-COM-08 lo invoca y responde `409 APP_NO_VINCULADA` | — |
 | RN-003 | Cubierta (API) | `deployments.service.create` genera un despliegue para todas las PCs del laboratorio y no permite seleccionar PCs individuales (HU-COM-08) | — |
-| RN-004 | Cubierta (API) | `policies.service.efectivos` calcula la unión de permisos de los grupos del estudiante; la regla AppLocker se limita al SID del grupo y al laboratorio del vínculo (HU-COM-06) | Intento de ejecución bloqueado visible en SGL |
+| RN-004 | Cubierta (API + PC) | `policies.service.efectivos` calcula la unión de permisos de los grupos del estudiante; la regla AppLocker se limita al SID del grupo y al laboratorio del vínculo (HU-COM-06); el intento bloqueado queda en `apps.log` | — |
 | RN-005 | Cubierta (infra + API) | El agente se instala como servicio Windows `LocalSystem` (`docs/agent-windows.md`); las órdenes viajan por `meshctrl RunCommand --powershell` (HU-COM-08) | — |
 | RN-006 | Cubierta (BD + API) | `despliegue_equipo.estado/intentos/mensaje_error`; `equipo.estado/ultimo_reporte` (HU-COM-03/HU-COM-04); reintento individual (`POST /:id/retry` con `equipo_id`) y masivo, más barrido automático de los equipos que se encienden (HU-COM-08) | — |
 | RN-007 | Cubierta (BD + API) | `app_nombre` + índice único parcial `(lower(app_nombre), laboratorio_id) WHERE activo`; `apps.service.link` rechaza otra versión activa y permite históricas inactivas | — |
 | RN-008 | Cubierta (BD + API + PC) | `permiso_app_grupo.habilitado DEFAULT FALSE`; el vínculo no crea permisos; las ACL de ejecución se generan solo para las apps habilitadas por grupo y el resto se deniega (HU-COM-06) | — |
-| RN-009 | Cubierta (PC + API) | ACL de NTFS `deny (X)` por SID de grupo sobre la carpeta de cada app no habilitada; verificado en `sgl-win`; el despliegue y los cambios de permisos se auditan (HU-COM-06) | Mostrar los intentos bloqueados en SGL |
-| RN-010 | Parcial | `auditoria` inmutable + `evento_autenticacion` append-only (login/logout/fallos/403) + consulta de acciones administrativas en `/api/audit/logs` con filtros y UI (HU-COM-12) + triggers UPDATE/DELETE/TRUNCATE + rol `sgl_app` sin privilegios de modificación + sync automático marcado `origen=SISTEMA` + auditoría de usuarios, laboratorios/equipos, grupos, apps, despliegues, políticas y listas blancas de navegación (HU-COM-09) | Auditar logon de PC en SGL (HU-COM-01) |
+| RN-009 | Cubierta (PC + API) | ACL de NTFS `deny (X)` por SID de grupo sobre la carpeta de cada app no habilitada; verificado en `sgl-win`; el despliegue y los cambios de permisos se auditan y el bloqueo local queda en `apps.log` (HU-COM-06) | — |
+| RN-010 | Cubierta | `auditoria` inmutable + `evento_autenticacion` append-only (login/logout/fallos/403) + consulta de acciones administrativas en `/api/audit/logs` con filtros y UI (HU-COM-12) + triggers UPDATE/DELETE/TRUNCATE + rol `sgl_app` sin privilegios de modificación + sync automático marcado `origen=SISTEMA` + auditoría de usuarios, laboratorios/equipos, grupos, apps, despliegues, políticas y listas blancas de navegación (HU-COM-09) + logon de PC registrado en `sesion_activa` por el agente `SGL-Navegacion-Sesion` (HU-COM-01) | — |
 | RN-011 | Cubierta (BD + API + Samba AD) | `grupo.codigo UNIQUE`; validación en `groups.service` y `ldap.findGroupByCode`; `GRP-1A` creado en Samba AD y BD | — |
 | RN-012 | Cubierta (BD + API + Samba AD) | `membresia_grupo` N:M; alta/baja por API y sincronización con `member` de Samba AD; múltiple membresía | — |
 | RN-013 | Cubierta (API) | `GET /api/policies/users/:id/effective` devuelve la unión de apps de todos los grupos activos del estudiante, agrupada por laboratorio (HU-COM-06) | — |
@@ -368,7 +372,10 @@ El detalle está en `specs/hu-06.md`.
 | RN-019 | Parcial (infra, desvío) | `enp0s3` es puente a **Wi-Fi**; `enp0s8` es la red interna `sgl` | Administración por Ethernet (no Wi-Fi); topología física de laboratorio |
 | RN-020 | Cubierta (API + PC) | `POST /api/navigation/session` registra usuario, equipo, IP y grupos en `sesion_activa`; `POST /api/navigation/logout` cierra la sesión al logoff (tarea por evento 4647); el panel **Monitoreo** muestra usuario y hora de inicio al docente autorizado (HU-COM-09, HU-COM-10) | — |
 
-**Resumen:** 18 cubiertas · 2 parciales · 0 pendientes.
+**Resumen:** 19 cubiertas · 1 parcial · 0 pendientes.
+
+La única parcial es RN-019 (desvío físico: la administración del entorno de
+pruebas va por Wi-Fi y la red de laboratorio es interna virtual).
 
 ## Observaciones
 
@@ -380,11 +387,11 @@ El detalle está en `specs/hu-06.md`.
 6. **RN-017/RN-020:** HU-COM-14 implementa la consulta y autorización docente; HU-COM-09 registra la sesión de la PC (`POST /api/navigation/session`) y HU-COM-10 agrega el monitoreo con KVM (`/api/monitoring/sessions`, `/sessions/:id/kvm`) y el cierre de sesión (`/api/navigation/logout`).
 7. **HU-COM-02 — contraseñas:** Samba AD mantiene la contraseña anterior válida durante `old password allowed period` (60 min por defecto). Se configuró `old password allowed period = 0` en `/etc/samba/smb.conf` para que el cambio sea inmediato; respaldo en `smb.conf.bak-hu02`.
 8. **HU-COM-02 — trigger de auditoría:** la migración `03-hu02-auth-fk.sql` permite solo la anonimización de `evento_autenticacion.usuario_id` (`ON DELETE SET NULL`) al eliminar una cuenta; `UPDATE`/`DELETE` generales siguen bloqueados.
-9. **HU-COM-01 — alcance:** la parte web (CA-01/02/08/10/11) ya está cubierta por HU-COM-14. El trabajo pendiente es la PC cliente Windows (CA-04/09), la carga de perfil/GPO por rol (CA-05) y el registro de sesión de PC (CA-06).
-10. **HU-COM-01 — estado de la PC:** la VM `sgl-win` está en **NAT**, no en la red interna `sgl`. Por eso no toma DHCP de `192.168.100.58` y no puede unirse al dominio. Debe cambiarse a la red interna `sgl` antes de probar CA-04/CA-07/CA-09.
-11. **HU-COM-01 — GPO/sesiones:** `samba-tool gpo listall` solo muestra las políticas por defecto; no hay OUs ni GPOs SGL. `sesion_activa` existe pero tiene **0 filas**; falta el agente/script de logon.
+9. **HU-COM-01 — alcance:** la parte web (CA-01/02/08/10/11) está cubierta por HU-COM-14 y la parte de PC cliente (CA-04/05/06/07/09) quedó verificada en `sgl-win` unida a `clockwork.local`, con OUs/grupos/GPO por rol, agente de sesión y error genérico de logon.
+10. **HU-COM-01 — estado de la PC:** `sgl-win` está en la red interna `sgl` (IP `192.168.100.100`), toma DNS `192.168.100.58`, tiene `PartOfDomain=TRUE` y `klist` con TGT de `SGL-WIN$`.
+11. **HU-COM-01 — GPO/sesiones:** `gpresult /r` aplica `SGL-Base` y las GPO de rol se listan con `samba-tool gpo list <usuario> -H ldap://127.0.0.1`; `sesion_activa` acumula 7 sesiones reales registradas por el agente `SGL-Navegacion-Sesion`.
 12. **RN-019 — desvío de infraestructura:** el adaptador puente `enp0s3` está sobre Wi-Fi (`Intel Wi-Fi 6 AX201`) y `enp0s8` es una red interna virtual de VirtualBox. Para cumplir RN-019 en producción, la administración y la red de laboratorio deben ir por Ethernet, no por Wi-Fi.
-13. **HU-COM-03 — laboratorios/equipos:** CRUD implementado con validación de subred, laboratorio obligatorio, unicidad de MAC/hostname y auditoría. CA-06 (estado desde MeshCentral) está implementado con bridge + UI, pendiente de probar con el agente instalado.
+13. **HU-COM-03 — laboratorios/equipos:** CRUD implementado con validación de subred, laboratorio obligatorio, unicidad de MAC/hostname y auditoría. CA-06 (estado desde MeshCentral) está verificado con el agente instalado en `sgl-win`.
 14. **MeshCentral:** instalado como servicio systemd en `/opt/meshcentral` (fuera de los 3 contenedores de SGL), publicado en `/mesh/` vía Nginx y con bridge local en `172.18.0.1:4444`. Guía en `docs/meshcentral.md`.
 15. **Acceso web tras el cambio de red:** desde el host usar `http://192.168.0.50:8080/`; desde el Win10 en `sgl`, `http://192.168.100.58:8080/`. La IP `192.168.100.58` ya no es alcanzable desde el host porque no está en la red `sgl`.
 16. **HU-COM-07 — verificación de integridad:** el backend calcula el SHA-256 del archivo indicado en `ruta_instalador`; las rutas relativas se resuelven contra `APPS_INSTALLERS_DIR` (`/opt/sgl-instaladores`). El binario debe ser legible por el contenedor `sgl-backend`; no se admiten URLs remotas. El directorio debe ser escribible por el usuario

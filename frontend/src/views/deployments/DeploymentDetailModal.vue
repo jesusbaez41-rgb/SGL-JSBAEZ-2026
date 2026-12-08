@@ -36,6 +36,8 @@ async function refresh() {
   try {
     actual.value = await deploymentsApi.get(actual.value.id)
     emit('updated')
+    // CA-07: al llegar al estado final se deja de consultar.
+    if (!estaActivo(actual.value)) detener()
   } catch (e: any) {
     error.value = e?.response?.data?.error || 'No se pudo actualizar el estado.'
   }
@@ -53,6 +55,10 @@ async function reintentar(equipoId?: string) {
         ? `Se reintentaron ${resultado.reintentados} equipo(s).`
         : 'No hay equipos encendidos para reintentar por ahora.'
     emit('updated')
+    // El reintento vuelve el equipo a PENDIENTE/EN_PROCESO. Si el modal se
+    // abrió con el despliegue ya finalizado, el refresco estaba detenido:
+    // hay que retomarlo para no quedar mostrando "En proceso" para siempre.
+    arrancar()
   } catch (e: any) {
     error.value = e?.response?.data?.error || 'No se pudo reintentar el despliegue.'
   } finally {

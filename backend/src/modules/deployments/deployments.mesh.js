@@ -81,7 +81,18 @@ async function subir({ nodeid, instalador, parametros }) {
  * Fase 2: ejecuta el instalador en el equipo (CA-06, CA-10, CA-11).
  * `ok` indica si la orden terminó correctamente.
  */
-async function ejecutar({ nodeid, rutaRemota, urlDescarga, tamano, tipo, parametros, comandoDesinstalacion, resultadoId }) {
+async function ejecutar({
+  nodeid,
+  rutaRemota,
+  urlDescarga,
+  tamano,
+  tipo,
+  parametros,
+  comandoDesinstalacion,
+  nombreApp,
+  rutaEjecutable,
+  resultadoId,
+}) {
   if (!isConfigured()) {
     throw httpError(503, 'La integración con MeshCentral no está configurada.', 'MESH_NO_CONFIGURADO');
   }
@@ -97,6 +108,10 @@ async function ejecutar({ nodeid, rutaRemota, urlDescarga, tamano, tipo, paramet
         tipo,
         parametros,
         comando_desinstalacion: comandoDesinstalacion || null,
+        // HU-COM-08 (CA-04): datos para localizar el desinstalador real en
+        // la PC cuando la app es un EXE.
+        nombre_app: nombreApp || null,
+        ruta_ejecutable: rutaEjecutable || null,
         resultado_id: resultadoId || null,
         url_descarga: urlDescarga || null,
         tamano_instalador: tamano || 0,
@@ -135,7 +150,15 @@ async function ejecutar({ nodeid, rutaRemota, urlDescarga, tamano, tipo, paramet
  * Pide al bridge ejecutar el despliegue en un equipo (CA-06).
  * `ok` indica si la orden terminó correctamente en el equipo (CA-11).
  */
-async function desplegar({ nodeid, instalador, tipo, parametros, comandoDesinstalacion }) {
+async function desplegar({
+  nodeid,
+  instalador,
+  tipo,
+  parametros,
+  comandoDesinstalacion,
+  nombreApp,
+  rutaEjecutable,
+}) {
   if (!isConfigured()) {
     throw httpError(503, 'La integración con MeshCentral no está configurada.', 'MESH_NO_CONFIGURADO');
   }
@@ -151,6 +174,8 @@ async function desplegar({ nodeid, instalador, tipo, parametros, comandoDesinsta
         tipo,
         parametros,
         comando_desinstalacion: comandoDesinstalacion || null,
+        nombre_app: nombreApp || null,
+        ruta_ejecutable: rutaEjecutable || null,
       }),
       signal: AbortSignal.timeout(Number(env.deploymentTimeoutMs || 90000)),
     });

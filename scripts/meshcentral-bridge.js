@@ -48,7 +48,9 @@ const COMMAND_TIMEOUT_MS = Number(process.env.MESH_COMMAND_TIMEOUT_MS || 240000)
 const INSTALADORES_URL = process.env.INSTALADORES_URL || 'http://192.168.100.58:8080/instaladores';
 // Timeout del instalador en el equipo: evita que un dialogo invisible
 // (por ejemplo, un paquete invalido) deje el comando colgado para siempre.
-const INSTALL_TIMEOUT_MS = Number(process.env.MESH_INSTALL_TIMEOUT_MS || 180000);
+// 10 minutos: alcanza para instaladores grandes (VS Code, suites) y sigue
+// cortando un dialogo que nadie va a responder.
+const INSTALL_TIMEOUT_MS = Number(process.env.MESH_INSTALL_TIMEOUT_MS || 600000);
 // El polling del resultado usa un timeout corto: si el agente esta ocupado
 // conviene reintentar pronto y no bloquear el ciclo.
 const POLL_TIMEOUT_MS = Number(process.env.MESH_POLL_TIMEOUT_MS || 10000);
@@ -265,49 +267,75 @@ function psQuote(value) {
  * parametros silenciosos que corresponden a ese tipo.
  *
  * No hay un flag universal: MSI usa msiexec, NSIS /S, Inno Setup
- * /VERYSILENT, InstallShield /s y WiX Burn /quiet. Si el administrador
- * definio parametros propios, esos tienen prioridad.
+ * /VERYSILENT, InstallShield /s, WiX Burn /quiet y AIMP /AUTO /SILENT.
+ * Las firmas se buscan sin distinguir mayusculas y tambien en UTF-16,
+ * porque varios instaladores (AIMP entre ellos) guardan sus cadenas asi.
+ * Si el administrador definio parametros propios, esos tienen prioridad.
  */
+const FIRMAS_INSTALADOR = [
+  // Sólo por producto: "aimp" suelto aparece dentro de otros binarios.
+  { tipo: 'aimp', parametros: '/AUTO /SILENT', patrones: [/aimp setup/i, /^aimp[-_. ]/i] },
+  { tipo: '7zip', parametros: '/S', patrones: [/\b7-?zip\b/i] },
+  { tipo: 'winrar', parametros: '/S', patrones: [/\bwinrar\b/i] },
+  { tipo: 'nsis', parametros: '/S', patrones: [/nullsoft/i, /\bnsis\b/i] },
+  {
+    tipo: 'inno',
+    parametros:
+      '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS',
+    patrones: [/inno\s?setup/i],
+  },
+  { tipo: 'installshield', parametros: '/s /v"/qn"', patrones: [/installshield/i] },
+  { tipo: 'wix', parametros: '/quiet', patrones: [/wixbundle/i, /\bburn\.exe\b/i] },
+  { tipo: 'squirrel', parametros: '--silent', patrones: [/squirrel/i] },
+];
+
+function leerMuestraInstalador(localFile) {
+  const tamano = fs.statSync(localFile).size;
+  const headSize = Math.min(tamano, 16 * 1024 * 1024);
+  const fd = fs.openSync(localFile, 'r');
+
+  try {
+    const head = Buffer.alloc(headSize);
+    fs.readSync(fd, head, 0, headSize, 0);
+    if (tamano <= headSize) return head;
+
+    const tailSize = Math.min(tamano - headSize, 1024 * 1024);
+    const tail = Buffer.alloc(tailSize);
+    fs.readSync(fd, tail, 0, tailSize, tamano - tailSize);
+    return Buffer.concat([head, tail]);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function detectarInstalador(localFile) {
   const extension = path.extname(localFile).toLowerCase();
 
-  if (extension === '.msi') {
+  if (extension === '.msi' || extension === '.msp') {
     return { tipo: 'msi', parametros: '/qn /norestart' };
   }
+  if (extension === '.msix' || extension === '.appx' || extension === '.zip') {
+    return { tipo: extension.slice(1), parametros: '' };
+  }
 
-  let firma = '';
+  let firma;
   try {
-    const tamano = fs.statSync(localFile).size;
-    const limite = Math.min(tamano, 8 * 1024 * 1024);
-    const fd = fs.openSync(localFile, 'r');
-    const buffer = Buffer.alloc(limite);
-    fs.readSync(fd, buffer, 0, limite, 0);
-    fs.closeSync(fd);
-    firma = buffer.toString('latin1');
+    const buffer = leerMuestraInstalador(localFile);
+    firma = `${buffer.toString('latin1')}\n${buffer.toString('utf16le')}`.toLowerCase();
   } catch (err) {
     return { tipo: 'desconocido', parametros: '' };
   }
 
-  if (firma.includes('Nullsoft') || firma.includes('NSIS')) {
-    return { tipo: 'nsis', parametros: '/S' };
-  }
-  if (firma.includes('Inno Setup') || firma.includes('InnoSetup')) {
-    // /CLOSEAPPLICATIONS y /FORCECLOSEAPPLICATIONS cierran la app si esta
-    // corriendo; sin esto el instalador se aborta (exit 1).
-    return {
-      tipo: 'inno',
-      parametros: '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS',
-    };
-  }
-  if (firma.includes('InstallShield')) {
-    return { tipo: 'installshield', parametros: '/s /v"/qn"' };
-  }
-  if (firma.includes('WixBundle') || firma.includes('burn.exe') || firma.includes('Burn')) {
-    return { tipo: 'wix', parametros: '/quiet' };
+  const nombre = path.basename(localFile).toLowerCase();
+  for (const regla of FIRMAS_INSTALADOR) {
+    if (regla.patrones.some((patron) => patron.test(nombre) || patron.test(firma))) {
+      return { tipo: regla.tipo, parametros: regla.parametros };
+    }
   }
 
-  // Sin firma conocida: /S es la opcion mas comun en instaladores pequenos.
-  return { tipo: 'desconocido', parametros: '/S' };
+  // Desconocido: sin parametros. Un /S a ciegas puede dejar una ventana
+  // abierta y bloquear el despliegue hasta el timeout.
+  return { tipo: 'desconocido', parametros: '' };
 }
 
 /**
@@ -346,23 +374,176 @@ function buildInstallCommand({ remotePath, extension, parametros }) {
   );
 }
 
-/** Comando PowerShell de desinstalación (CA-04). */
-function buildUninstallCommand({ remotePath, extension, parametros, comandoDesinstalacion }) {
+/**
+ * Crea los accesos directos que el instalador no creo (HU-COM-08, CA-10).
+ *
+ * Se ejecuta dentro del PowerShell desacoplado, despues del instalador y
+ * solo si termino bien. Si el instalador ya dejo un acceso que apunta al
+ * ejecutable, no se duplica. Si no se puede ubicar el ejecutable, no se
+ * considera un fallo de la instalacion.
+ */
+function buildShortcutCommand({ nombreApp, rutaEjecutable }) {
+  const nombre = String(nombreApp || '').trim();
+  const ruta = String(rutaEjecutable || '').trim();
+  return `
+$sglApp = ${psQuote(nombre)}
+$sglExe = ${psQuote(ruta)}
+$sglAccesos = @()
+$sglAccesosError = ''
+if (-not ($sglExe -and (Test-Path $sglExe))) {
+  $sglClaves = @('HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')
+  $sglEntrada = $null
+  if ($sglApp) {
+    $sglEntrada = Get-ItemProperty $sglClaves -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and ($_.DisplayName -ieq $sglApp -or $_.DisplayName -like ('*' + $sglApp + '*')) } | Sort-Object { $_.DisplayName.Length } | Select-Object -First 1
+  }
+  $sglCandidatos = @()
+  if ($sglEntrada) {
+    $sglIcono = [string]$sglEntrada.DisplayIcon
+    if ($sglIcono) {
+      $sglIcono = $sglIcono.Split(',')[0].Trim([char[]]'"')
+      if ($sglIcono -match '\\.exe$' -and (Test-Path $sglIcono)) { $sglCandidatos += $sglIcono }
+    }
+    $sglLoc = [string]$sglEntrada.InstallLocation
+    if ($sglLoc -and (Test-Path $sglLoc)) {
+      $sglCandidatos += (Get-ChildItem $sglLoc -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)unins|uninst|setup|install|update|crash|helper|report' } | Sort-Object Length -Descending | Select-Object -First 1 -ExpandProperty FullName)
+    }
+  }
+  if (-not $sglCandidatos -and $sglApp) {
+    foreach ($sglBase in @('C:\\Program Files','C:\\Program Files (x86)')) {
+      Get-ChildItem $sglBase -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*' + $sglApp + '*') } | ForEach-Object {
+        $sglCandidatos += (Get-ChildItem $_.FullName -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)unins|uninst|setup|install|update|crash|helper|report' } | Sort-Object Length -Descending | Select-Object -First 1 -ExpandProperty FullName)
+      }
+    }
+  }
+  if ($sglCandidatos) { $sglExe = $sglCandidatos | Select-Object -First 1 }
+}
+if (($code -eq 0 -or $code -eq 3010) -and $sglExe -and (Test-Path $sglExe)) {
+  try {
+    $sglNombre = $sglApp
+    $sglVi = (Get-Item $sglExe).VersionInfo
+    if ($sglVi.ProductName) { $sglNombre = $sglVi.ProductName } elseif ($sglVi.FileDescription) { $sglNombre = $sglVi.FileDescription }
+    if (-not $sglNombre) { $sglNombre = [IO.Path]::GetFileNameWithoutExtension($sglExe) }
+    $sglNombre = ($sglNombre -replace '[\\\\/:*?"<>|]', ' ').Trim().TrimEnd([char[]]'.')
+    if (-not $sglNombre) { $sglNombre = 'Aplicacion' }
+    $sglCarpeta = Split-Path -Parent $sglExe
+    $sglWs = New-Object -ComObject WScript.Shell
+    $sglDestinos = @(
+      ('C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\' + $sglNombre + '.lnk'),
+      ('C:\\Users\\Public\\Desktop\\' + $sglNombre + '.lnk')
+    )
+    foreach ($sglDestino in $sglDestinos) {
+      $sglExiste = $false
+      if (Test-Path $sglDestino) {
+        try { if ($sglWs.CreateShortcut($sglDestino).TargetPath -ieq $sglExe) { $sglExiste = $true } } catch { }
+      }
+      $sglDir = Split-Path -Parent $sglDestino
+      if (-not $sglExiste -and (Test-Path $sglDir)) {
+        Get-ChildItem $sglDir -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+          try { if ($sglWs.CreateShortcut($_.FullName).TargetPath -ieq $sglExe) { $sglExiste = $true } } catch { }
+        }
+      }
+      if (-not $sglExiste) {
+        $sglLnk = $sglWs.CreateShortcut($sglDestino)
+        $sglLnk.TargetPath = $sglExe
+        $sglLnk.WorkingDirectory = $sglCarpeta
+        $sglLnk.IconLocation = $sglExe + ',0'
+        $sglLnk.Description = $sglNombre
+        $sglLnk.Save()
+        if (Test-Path $sglDestino) { $sglAccesos += $sglDestino }
+      }
+    }
+  } catch {
+    $sglAccesosError = $_.Exception.Message
+  }
+}
+$accesos = ($sglAccesos -join '|')
+$accesosError = $sglAccesosError
+`.trim();
+}
+
+/**
+ * Comando PowerShell de desinstalación (CA-04).
+ *
+ * Para MSI se usa `msiexec /x`. Para EXE se busca el desinstalador real en
+ * el equipo (registro de "Agregar o quitar programas", la carpeta de
+ * `ruta_ejecutable` o Program Files) porque volver a ejecutar el instalador
+ * no desinstala. Al desinstalador se le aplica el switch silencioso del
+ * mismo tipo detectado para la instalación (NSIS /S, Inno /VERYSILENT,
+ * AIMP /AUTO /SILENT…), salvo que ya traiga uno.
+ */
+function buildUninstallCommand({
+  remotePath,
+  extension,
+  parametros,
+  comandoDesinstalacion,
+  nombreApp,
+  rutaEjecutable,
+}) {
   const custom = String(comandoDesinstalacion || '').trim();
   if (custom) return custom;
 
   if (extension === '.msi') {
-    const params = splitParams(parametros);
-    const args = ['/x', remotePath, '/qn', '/norestart', ...params].map(psQuote).join(',');
+    // `/qn /norestart` ya vienen en la base; se agregan solo los extra
+    // (por ejemplo `/l*v C:\log.txt`) para no duplicar argumentos.
+    const base = ['/x', remotePath, '/qn', '/norestart'];
+    const extra = splitParams(parametros).filter(
+      (p) => !base.some((b) => b.toLowerCase() === p.toLowerCase()),
+    );
+    const args = [...base, ...extra].map(psQuote).join(',');
     return (
       `$p = Start-Process -FilePath 'msiexec.exe' ` +
       `-ArgumentList ${args} ` +
       `-PassThru -WindowStyle Hidden; ` +
-      `if ($p.WaitForExit(${INSTALL_TIMEOUT_MS})) { $code = $p.ExitCode } else { $p.Kill(); $code = 1603 }`
+      `if ($p.WaitForExit(${INSTALL_TIMEOUT_MS})) { $code = $p.ExitCode; if ($code -eq 1605) { $code = 0 } } else { $p.Kill(); $code = 1603 }`
     );
   }
 
-  throw new Error('La aplicación no define comando de desinstalación');
+  const nombre = String(nombreApp || '').trim();
+  const ruta = String(rutaEjecutable || '').trim();
+  const silencio = String(parametros || '').trim();
+  const espera = `if ($p.WaitForExit(${INSTALL_TIMEOUT_MS})) { $code = $p.ExitCode } else { $p.Kill(); $code = 1603; $motivo = 'TIMEOUT' }`;
+
+  return [
+    `$sglNombre = ${psQuote(nombre)}`,
+    `$sglRuta = ${psQuote(ruta)}`,
+    `$sglSilencio = ${psQuote(silencio)}`,
+    `$sglClaves = @('HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')`,
+    '$sglEntrada = $null',
+    'if ($sglNombre) { $sglEntrada = Get-ItemProperty $sglClaves -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and ($_.DisplayName -ieq $sglNombre -or $_.DisplayName -like (\'*\' + $sglNombre + \'*\')) } | Sort-Object { $_.DisplayName.Length } | Select-Object -First 1 }',
+    "$sglCmd = ''",
+    'if ($sglEntrada) { $sglCmd = [string]$sglEntrada.QuietUninstallString; if (-not $sglCmd) { $sglCmd = [string]$sglEntrada.UninstallString } }',
+    "$sglNombres = @('unins000.exe','unins001.exe','uninst.exe','uninst001.exe','uninstall.exe','Uninstall.exe')",
+    'if (-not $sglCmd -and $sglRuta -and (Test-Path $sglRuta)) { $sglDir = Split-Path -Parent $sglRuta; foreach ($n in $sglNombres) { $c = Join-Path $sglDir $n; if (Test-Path $c) { $sglCmd = $c; break } } }',
+    'if (-not $sglCmd -and $sglNombre) { $sglDir = Get-ChildItem @(\'C:\\Program Files\',\'C:\\Program Files (x86)\') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like (\'*\' + $sglNombre + \'*\') } | Select-Object -First 1; if ($sglDir) { foreach ($n in $sglNombres) { $c = Join-Path $sglDir.FullName $n; if (Test-Path $c) { $sglCmd = $c; break } } } }',
+    '$code = 1',
+    "$motivo = ''",
+    // La cadena if/elseif/else va en un solo elemento: si se unieran con ';'
+    // quedaría `}; elseif`, que PowerShell no acepta.
+    "if (-not $sglCmd) { $motivo = 'NO_ENCONTRADO'; $code = 0 } " +
+      "elseif ($sglCmd -match '(?i)msiexec') { $sglGuid = [regex]::Match($sglCmd, '\\{[0-9A-Fa-f-]{36}\\}').Value; if (-not $sglGuid) { $motivo = 'MSI_SIN_CODIGO' } else { $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $sglGuid, '/qn', '/norestart') -PassThru -WindowStyle Hidden; " +
+      espera +
+      ' } } ' +
+      'else { ' +
+      "if ($sglCmd -match '^\\s*\"([^\"]+)\"\\s*(.*)$') { $sglExe = $matches[1]; $sglArgs = $matches[2].Trim() } " +
+      "elseif ($sglCmd -match '^\\s*(\\S+?\\.exe)\\s*(.*)$') { $sglExe = $matches[1]; $sglArgs = $matches[2].Trim() } " +
+      "else { $sglExe = $sglCmd; $sglArgs = '' }; " +
+      "if ($sglExe -match '(?i)unins\\d*\\.exe$') { $sglArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' } " +
+      "elseif (-not $sglArgs) { if ($sglSilencio) { $sglArgs = $sglSilencio } }; " +
+      '$sglArgList = @(); if ($sglArgs) { $sglArgList = @($sglArgs) }; ' +
+      // Si la app esta abierta el desinstalador no puede borrar sus archivos
+      // y devuelve error. Se cierran solo los procesos que corren desde la
+      // carpeta de la aplicacion (no se toca nada mas).
+      "$sglDirApp = ''; " +
+      'if ($sglEntrada -and $sglEntrada.InstallLocation) { $sglDirApp = [string]$sglEntrada.InstallLocation }; ' +
+      'if (-not $sglDirApp) { $sglDirApp = Split-Path -Parent $sglExe }; ' +
+      'if ($sglDirApp -and (Test-Path $sglDirApp)) { Get-Process -ErrorAction SilentlyContinue | ForEach-Object { try { if ($_.Path -and $_.Path.StartsWith($sglDirApp, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } } catch { } }; Start-Sleep -Seconds 2 }; ' +
+      'if (Test-Path $sglExe) { $p = Start-Process -FilePath $sglExe -ArgumentList $sglArgList -PassThru -WindowStyle Hidden; ' +
+      espera +
+      // Un uninstaller puede devolver != 0 aunque haya desinstalado: si la
+      // entrada del registro ya no existe, se considera exitoso.
+      '; if ($code -ne 0) { $sglQueda = Get-ItemProperty $sglClaves -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and ($_.DisplayName -ieq $sglNombre -or $_.DisplayName -like (\'*\' + $sglNombre + \'*\')) } | Select-Object -First 1; if (-not $sglQueda) { $code = 0 } } ' +
+      " } else { $motivo = 'EJECUTABLE_NO_ENCONTRADO' } }",
+  ].join('; ');
 }
 
 /** Extrae el código de salida que reporta el script remoto. */
@@ -481,7 +662,8 @@ async function ejecutarEnEquipo(nodeid, comando) {
   }
 
   return {
-    ok: codigo === 0,
+    // 3010 = instalado pero requiere reinicio: la instalación fue correcta.
+    ok: codigo === 0 || codigo === 3010,
     codigo,
     salida: String(salida || '').trim(),
   };
@@ -512,14 +694,20 @@ async function deployToDevice(payload) {
     ? subida.extension
     : path.extname(remotePath).toLowerCase();
 
+  // HU-COM-08 (CA-10): si el payload no trae parametros, se usan los que
+  // detecto subirAlEquipo segun el tipo de instalador.
+  const parametrosFinales = (subida && subida.parametros) || parametros;
+
   const command =
     tipo === 'INSTALAR'
-      ? buildInstallCommand({ remotePath, extension, parametros })
+      ? buildInstallCommand({ remotePath, extension, parametros: parametrosFinales })
       : buildUninstallCommand({
           remotePath,
           extension,
-          parametros,
+          parametros: parametrosFinales,
           comandoDesinstalacion: payload.comando_desinstalacion,
+          nombreApp: payload.nombre_app,
+          rutaEjecutable: payload.ruta_ejecutable,
         });
 
   const resultado = await ejecutarEnEquipo(nodeid, command);
@@ -690,6 +878,8 @@ function lanzarDesacoplado(nodeid, comandoInstalacion, resultadoPath, descarga) 
     "$ErrorActionPreference='SilentlyContinue'",
     `Remove-Item '${resultadoPath}' -Force`,
     "$motivo = ''",
+    "$accesos = ''",
+    "$accesosError = ''",
     descarga
       ? [
           "$ProgressPreference='SilentlyContinue'",
@@ -701,7 +891,7 @@ function lanzarDesacoplado(nodeid, comandoInstalacion, resultadoPath, descarga) 
         ].join('; ')
       : null,
     comandoInstalacion,
-    "Set-Content -Path '" + resultadoPath + "' -Value ('SGL_EXITCODE=' + $code + \"`nSGL_MOTIVO=$motivo\") -Encoding ASCII",
+    "Set-Content -Path '" + resultadoPath + "' -Value ('SGL_EXITCODE=' + $code + \"`nSGL_MOTIVO=$motivo\" + \"`nSGL_ACCESOS=$accesos\" + \"`nSGL_ACCESOS_ERROR=$accesosError\") -Encoding ASCII",
   ].filter(Boolean).join('; ');
 
   // -EncodedCommand evita todos los problemas de comillas.
@@ -822,12 +1012,22 @@ const server = http.createServer(async (req, res) => {
 
       const command =
         tipo === 'INSTALAR'
-          ? buildInstallCommand({ remotePath, extension, parametros })
+          ? [
+              buildInstallCommand({ remotePath, extension, parametros }),
+              // CA-10: si el instalador no crea accesos directos, se crean
+              // acá (Menú Inicio y escritorio público).
+              buildShortcutCommand({
+                nombreApp: body.nombre_app,
+                rutaEjecutable: body.ruta_ejecutable,
+              }),
+            ].join('; ')
           : buildUninstallCommand({
               remotePath,
               extension,
               parametros,
               comandoDesinstalacion: body.comando_desinstalacion,
+              nombreApp: body.nombre_app,
+              rutaEjecutable: body.ruta_ejecutable,
             });
 
       const resultadoId = String(body.resultado_id || '').replace(/[^a-zA-Z0-9-]/g, '');
@@ -835,8 +1035,10 @@ const server = http.createServer(async (req, res) => {
       const resultadoPath = `${REMOTE_TEMP_DIR}\\sgl-res-${resultadoId}.txt`;
       const urlDescarga = String(body.url_descarga || '').trim();
 
+      // El MSI también se descarga al desinstalar: `msiexec /x` necesita el
+      // paquete en la PC (los EXE usan su desinstalador del registro).
       const descarga =
-        tipo === 'INSTALAR' && urlDescarga && remotePath
+        (tipo === 'INSTALAR' || extension === '.msi') && urlDescarga && remotePath
           ? { url: urlDescarga, destino: remotePath, tamano: body.tamano_instalador || 0 }
           : null;
 
@@ -996,7 +1198,13 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      sendJson(res, 200, { listo: true, codigo, ok: codigo === 0, salida: String(salida || '').trim() });
+      // 3010 = instalado pero requiere reinicio: la instalación fue correcta.
+      sendJson(res, 200, {
+        listo: true,
+        codigo,
+        ok: codigo === 0 || codigo === 3010,
+        salida: String(salida || '').trim(),
+      });
     } catch (err) {
       console.error('[mesh-bridge]', err.message);
       sendJson(res, 502, { error: err.message });

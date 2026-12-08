@@ -1,6 +1,7 @@
 const { Aplicacion, VinculoAppLab, Laboratorio } = require('../../models');
 const { recordAuditEvent } = require('../audit/audit.service');
 const checksum = require('./apps.checksum');
+const installer = require('./apps.installer');
 const storage = require('./apps.storage');
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -216,6 +217,13 @@ async function create(req, payload) {
     checksum: data.checksum,
   });
 
+  // HU-COM-08 (CA-10): si el administrador no definió parámetros, se detectan
+  // del instalador para que cualquier paquete se ejecute en silencio.
+  if (!data.parametros_silenciosos) {
+    data.parametros_silenciosos =
+      installer.detectarParametros(data.ruta_instalador) || null;
+  }
+
   await assertNoDuplicate({ nombre: data.nombre, version: data.version });
 
   let app;
@@ -270,6 +278,10 @@ async function createFromUpload(req, payload) {
     });
 
     const hash = await checksum.sha256File(stored.ruta);
+    // HU-COM-08 (CA-10): se detecta el motor del instalador (MSI, NSIS, Inno,
+    // InstallShield, WiX, AIMP…) y se guardan sus parámetros silenciosos.
+    const detectado = installer.detectarInstalador(stored.ruta);
+    const parametrosFinales = parametros || detectado.parametros || null;
 
     let app;
     try {
@@ -277,7 +289,7 @@ async function createFromUpload(req, payload) {
         nombre,
         version,
         ruta_instalador: stored.ruta,
-        parametros_silenciosos: parametros,
+        parametros_silenciosos: parametrosFinales,
         checksum: hash,
         origen: 'upload',
       });
@@ -297,6 +309,8 @@ async function createFromUpload(req, payload) {
         origen: 'upload',
         archivo: stored.nombre_archivo,
         tamano: stored.tamano,
+        tipo_instalador: detectado.tipo,
+        parametros_silenciosos: parametrosFinales,
       },
     });
 
@@ -334,9 +348,13 @@ async function update(req, id, payload) {
     changes.checksum = checksum.normalizeChecksum(payload.checksum);
   }
   if (payload.parametros_silenciosos !== undefined) {
-    changes.parametros_silenciosos = payload.parametros_silenciosos
+    // HU-COM-08 (CA-10): si se dejan vacíos, se detectan del instalador.
+    const propios = payload.parametros_silenciosos
       ? String(payload.parametros_silenciosos).trim()
-      : null;
+      : '';
+    const ruta = changes.ruta_instalador || app.ruta_instalador;
+    changes.parametros_silenciosos =
+      propios || installer.detectarParametros(ruta) || null;
   }
   if (payload.comando_desinstalacion !== undefined) {
     changes.comando_desinstalacion = payload.comando_desinstalacion

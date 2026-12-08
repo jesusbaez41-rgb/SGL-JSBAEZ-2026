@@ -8,6 +8,7 @@ const {
 } = require('../../models');
 const { recordAuditEvent } = require('../audit/audit.service');
 const { assertAppLinked } = require('../apps/apps.service');
+const installer = require('../apps/apps.installer');
 const mesh = require('./deployments.mesh');
 const logger = require('../../utils/logger');
 
@@ -283,27 +284,42 @@ async function despacharEquipo({ row, equipo, app, tipo }) {
     fecha_reporte: null,
   });
 
+  // HU-COM-08 (CA-10): los parámetros definidos por el administrador tienen
+  // prioridad; si no hay, se detectan del instalador para que cualquier tipo
+  // de paquete (MSI, NSIS, Inno, AIMP…) se ejecute en silencio.
+  const parametros = installer.parametrosParaInstalador(
+    app.ruta_instalador,
+    app.parametros_silenciosos,
+  );
+
   // Fase 1: envio del instalador al equipo (CA-06).
+  // En una desinstalación de EXE no hace falta el paquete: el bridge busca el
+  // desinstalador real en la PC, así que funciona aunque el archivo ya no
+  // esté en el servidor (CA-04).
+  const desinstalacionExe =
+    tipo === 'DESINSTALAR' && !/\.msi$/i.test(String(app.ruta_instalador || ''));
   let subida = null;
-  try {
-    await row.update({ fase: 'ENVIANDO' });
-    subida = await mesh.subir({
-      nodeid,
-      instalador: app.ruta_instalador,
-      parametros: app.parametros_silenciosos,
-    });
-  } catch (err) {
-    const apagado = esEquipoApagado(err.message);
-    await row.update({
-      estado: apagado ? 'PENDIENTE' : 'FALLIDO',
-      fase: apagado ? 'ESPERANDO' : 'FINALIZADO',
-      fecha_reporte: new Date(),
-      mensaje_error: apagado
-        ? 'El equipo está apagado; la orden se reintentará al encenderse.'
-        : `No se pudo enviar el instalador: ${String(err.message || '').slice(0, 400)}`,
-    });
-    await refrescarEstadoDespliegue(row.despliegue_id);
-    return { ok: false, error: err.message, equipoApagado: apagado };
+  if (!desinstalacionExe) {
+    try {
+      await row.update({ fase: 'ENVIANDO' });
+      subida = await mesh.subir({
+        nodeid,
+        instalador: app.ruta_instalador,
+        parametros,
+      });
+    } catch (err) {
+      const apagado = esEquipoApagado(err.message);
+      await row.update({
+        estado: apagado ? 'PENDIENTE' : 'FALLIDO',
+        fase: apagado ? 'ESPERANDO' : 'FINALIZADO',
+        fecha_reporte: new Date(),
+        mensaje_error: apagado
+          ? 'El equipo está apagado; la orden se reintentará al encenderse.'
+          : `No se pudo enviar el instalador: ${String(err.message || '').slice(0, 400)}`,
+      });
+      await refrescarEstadoDespliegue(row.despliegue_id);
+      return { ok: false, error: err.message, equipoApagado: apagado };
+    }
   }
 
   // Fase 2: ejecucion silenciosa en el equipo (CA-06, CA-10, CA-11).
@@ -311,12 +327,16 @@ async function despacharEquipo({ row, equipo, app, tipo }) {
     await row.update({ fase: 'EJECUTANDO' });
     const result = await mesh.ejecutar({
       nodeid,
-      rutaRemota: subida.rutaRemota,
-      urlDescarga: subida.urlDescarga,
-      tamano: subida.tamano,
+      rutaRemota: subida ? subida.rutaRemota : null,
+      urlDescarga: subida ? subida.urlDescarga : null,
+      tamano: subida ? subida.tamano : 0,
       tipo,
-      parametros: subida.parametros || app.parametros_silenciosos,
+      parametros: (subida && subida.parametros) || parametros,
       comandoDesinstalacion: app.comando_desinstalacion,
+      // HU-COM-08 (CA-04): el bridge usa estos datos para localizar el
+      // desinstalador real en la PC cuando la app es un EXE.
+      nombreApp: app.nombre,
+      rutaEjecutable: app.ruta_ejecutable,
       resultadoId: row.id,
     });
 
@@ -331,7 +351,7 @@ async function despacharEquipo({ row, equipo, app, tipo }) {
         estado: 'FALLIDO',
         fase: 'FINALIZADO',
         fecha_reporte: new Date(),
-        mensaje_error: 'El instalador no terminó en el tiempo esperado.',
+        mensaje_error: 'El instalador no terminó en el tiempo esperado (10 minutos).',
       });
       await refrescarEstadoDespliegue(row.despliegue_id);
       return { ok: false, timeout: true };
@@ -364,7 +384,7 @@ async function despacharEquipo({ row, equipo, app, tipo }) {
       mensaje_error: resultFinal.ok
         ? null
         : String(resultFinal.salida || '').includes('SGL_MOTIVO=TIMEOUT')
-          ? 'El instalador no terminó en 3 minutos: revisá los parámetros silenciosos (por ejemplo /S o /qn).'
+          ? 'El instalador no terminó en 10 minutos: revisá los parámetros silenciosos (por ejemplo /S o /qn).'
           : `El instalador terminó con el código ${resultFinal.codigo ?? 'desconocido'}.`,
     });
 
@@ -413,9 +433,12 @@ async function create(req, payload) {
     throw httpError(409, 'La aplicación no está vinculada al laboratorio.', 'APP_NO_VINCULADA');
   }
 
+  // HU-COM-08 (CA-04): MSI y EXE se pueden desinstalar sin comando manual
+  // (el bridge busca el desinstalador real en la PC). Solo se rechazan los
+  // paquetes que no son instaladores ejecutables.
   if (tipo === 'DESINSTALAR' && !app.comando_desinstalacion) {
-    const esMsi = String(app.ruta_instalador || '').toLowerCase().endsWith('.msi');
-    if (!esMsi) {
+    const desinstalable = /\.(msi|exe)$/i.test(String(app.ruta_instalador || ''));
+    if (!desinstalable) {
       throw httpError(
         400,
         'La aplicación no define comando de desinstalación.',
